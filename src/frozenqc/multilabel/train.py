@@ -242,6 +242,8 @@ def train(config: AppConfig, resume: bool = False) -> Path:
     device = "cuda" if torch.cuda.is_available() else "cpu"
     amp = buildAmp(True, device, "auto")
     started = time.time()
+    # Read now, not at the end: a commit made during a long run is not the code that ran.
+    commit = captureGitCommit()
 
     tiles = buildTiles(config, split, "train", True)
     sampler = EpochSampler(tiles.specs, settings.tilesPerEpoch, settings.seed)
@@ -335,7 +337,7 @@ def train(config: AppConfig, resume: bool = False) -> Path:
     record = {
         "identifier": identifier,
         "createdAt": datetime.now(UTC).isoformat(timespec="seconds"),
-        "gitCommit": captureGitCommit(),
+        "gitCommit": commit,
         "splitFingerprint": split.fingerprint,
         "settings": dataclasses.asdict(settings),
         "channels": list(TARGET_NAMES),

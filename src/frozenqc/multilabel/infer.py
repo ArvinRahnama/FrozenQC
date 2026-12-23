@@ -38,6 +38,13 @@ from frozenqc.wsi.interfaces import SlideHandle
 from frozenqc.wsi.magnification import nativeMppOf
 
 _OVERVIEW_MPP = 8.0
+# Section detection. A trace is this many grey levels below glass; traces closer than
+# the joining distance belong together; smaller islands are dust; and gaps up to the
+# closing distance are damage inside the section, not glass around it.
+_MIN_TRACE = 6.0
+_JOIN_MICRONS = 40.0
+_CLOSE_MICRONS = 160.0
+_MIN_SECTION_MICRONS2 = 100_000.0
 # A slide coarser than this cannot supply the detail the model was trained on.
 _MAX_NATIVE_RATIO = 1.25
 # Classes processed side by side. Each needs a label image of four bytes per pixel,
@@ -104,6 +111,37 @@ def tileOrigins(extent: int, size: int, stride: int) -> list[int]:
         return [0]
     starts = list(range(0, extent - size, stride))
     return [*starts, extent - size]
+
+
+def _ellipse(microns: float, mpp: float) -> np.ndarray:
+    """Return an elliptical kernel of a physical diameter."""
+    side = int(max(3, round(microns / mpp))) | 1
+    return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (side, side))
+
+
+def sectionOf(overview: np.ndarray, mpp: float, stained: np.ndarray) -> np.ndarray:
+    """Return the tissue section, including tissue reduced to a thin lace by ice.
+
+    Any trace of material darker than the slide's own glass counts. Traces are
+    joined over a few cells, specks are dropped, and what remains is closed over
+    the widest gaps ice leaves.
+
+    Args:
+        overview: The slide at low resolution, RGB.
+        mpp: Its microns per pixel.
+        stained: Tissue and ink found by the ordinary detector; always included.
+    """
+    grey = cv2.cvtColor(overview, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    bright = grey[grey >= np.percentile(grey, 60)]
+    glass = float(np.median(bright))
+    noise = 1.4826 * float(np.median(np.abs(bright - glass)))
+    trace = grey < glass - max(_MIN_TRACE, 4.0 * noise)
+    joined = cv2.morphologyEx(trace.astype(np.uint8), cv2.MORPH_CLOSE, _ellipse(_JOIN_MICRONS, mpp))
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(joined, connectivity=8)
+    large = stats[:, cv2.CC_STAT_AREA] * mpp**2 >= _MIN_SECTION_MICRONS2
+    large[0] = False
+    material = (large[labels] | stained).astype(np.uint8)
+    return cv2.morphologyEx(material, cv2.MORPH_CLOSE, _ellipse(_CLOSE_MICRONS, mpp)).astype(bool)
 
 
 class SlideSegmenter:
@@ -247,17 +285,14 @@ class SlideSegmenter:
     def _tissue(self, handle: SlideHandle, grid: OutputGrid) -> tuple[np.ndarray, np.ndarray]:
         """Return the section and the wider area to examine, on the output grid.
 
-        Tissue detection deliberately leaves ink out, so ink is added back for the
-        area to examine; otherwise the most heavily marked parts of a slide would
-        never be looked at.
+        Ordinary tissue detection leaves out ink and drops tissue so vacuolated that
+        little stain is left, which are the parts of a slide with most to find.
+        Both are added back.
         """
         overview, step = readSlideAtMpp(handle, _OVERVIEW_MPP, self._settings.readWorkers)
         mpp = step * grid.nativeMpp
-        material = (self._detector.detect(overview) | self._detector.detectMarker(overview)).astype(np.uint8)
-        close = int(max(3, round(60.0 / mpp))) | 1
-        section = cv2.morphologyEx(
-            material, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (close, close))
-        )
+        stained = self._detector.detect(overview) | self._detector.detectMarker(overview)
+        section = sectionOf(overview, mpp, stained).astype(np.uint8)
         reach = int(max(1, round(self._settings.marginMicrons / mpp))) * 2 + 1
         wide = cv2.dilate(section, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (reach, reach)))
         # Sampled at output pixel centres, so the overview's own rounding of the

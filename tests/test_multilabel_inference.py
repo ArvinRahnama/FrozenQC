@@ -133,3 +133,16 @@ def test_theNetworkRunsWithEachPartSwitchedOff() -> None:
         assert network(**changes)(torch.zeros(1, 3, 64, 64)).shape == (1, TARGET_COUNT, 64, 64)
     with pytest.raises(ConfigurationError):
         network(voidHead=False)
+
+
+def test_tissueThinnedToALaceStillBelongsToTheSection() -> None:
+    from frozenqc.multilabel.infer import sectionOf
+
+    rng = np.random.default_rng(0)
+    overview = np.clip(rng.normal(243, 1.0, (400, 400, 3)), 0, 255).astype(np.uint8)
+    overview[100:300, 100:300:12] = 215
+    overview[100:300:12, 100:300] = 215
+    overview[30:33, 30:33] = 150
+    section = sectionOf(overview, 8.0, np.zeros((400, 400), bool))
+    assert section[105:295, 105:295].mean() > 0.98
+    assert not section[:80].any() and not section[330:].any()

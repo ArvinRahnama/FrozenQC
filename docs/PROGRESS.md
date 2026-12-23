@@ -8,7 +8,8 @@ Newest first. Update this file at the end of every working session.
 | --- | --- |
 | Branch | `research/multilabel-frozenqc` |
 | Works | Slides by address, locked split, multi-label training, whole-slide masks, annotation page, scoring against human labels |
-| Running | Pilot P2: the model with and without void map and link, 8 epochs each |
+| Usable today | Ice masks as a first draft for a person to correct |
+| Not usable | Folds: real ones are missed. Other classes trained on drawn artifacts are unverified |
 | Blocks everything else | **No human annotations** |
 
 ## Decisions needed
@@ -18,6 +19,14 @@ Newest first. Update this file at the end of every working session.
 3. Which organs to download, and how much disk to use?
 
 ## Log
+
+### 23 December 2026, later
+
+* Pilot P2: the void map and its link brought no benefit. The simpler model scored slightly better.
+* Pilot P3: real folds are missed completely in spite of 0.89 Dice on drawn ones.
+* Pilot P4: the inherited tissue detector hid the worst ice damage. Fixed here; the prior project still
+  uses it.
+* The two pilot models are in `checkpoints/multilabel/`, on this machine only.
 
 ### 23 December 2026
 

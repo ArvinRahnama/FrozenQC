@@ -23,7 +23,8 @@ the void map, voids would bend towards whatever the field labels say and stop be
 
 **What is new and what is not.** Encoder, decoder, sigmoid outputs and the loss are standard. The
 candidate contribution is separating the measurable void from the judged field and conditioning one on
-the other. It is unproven until tested on human labels.
+the other. The first pilot found **no benefit** (P2 in `EXPERIMENT_MATRIX.md`), so it is a hypothesis, not a
+result.
 
 `multilabel.voidHead` and `multilabel.voidCoupling` switch the two parts off for ablation.
 
@@ -34,8 +35,8 @@ plus Dice for classes that occur in the batch. Classes are averaged equally. The
 
 ## Whole slides
 
-1. Tissue is found at 8 um/px. Ink is added back and a 100 um margin kept, so marked areas and debris at
-   the edge are examined.
+1. The section is found at 8 um/px from any trace of material above glass, so tissue thinned to a lace by
+   ice stays in. Ink is included and a 100 um margin kept, so marked areas and debris at the edge are examined.
 2. Tiles overlap by 25% and are blended with a cosine window. Only one tile height is held on the GPU.
 3. Masks are written at 2 um/px by default. Regions under 400 um2 are dropped, except voids. Classes that
    describe the tissue are cut to the tissue.

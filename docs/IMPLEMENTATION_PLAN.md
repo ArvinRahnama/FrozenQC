@@ -6,7 +6,7 @@
 | 1 Research | First literature pass, hypotheses, candidates | First pass done; systematic search open |
 | 2 Infrastructure | Slides by address, locked split, multi-label targets, metrics, slide inference, tests | Done |
 | 3 Baselines | Density rule and single-label network reproduced; GrandQC weights imported | GrandQC scoring open |
-| 4 Pilots | Ice definition (P1), void head and link (P2) | See `EXPERIMENT_MATRIX.md` |
+| 4 Pilots | Ice definition (P1), void map and link (P2), real folds (P3), tissue mask (P4) | Done; see `EXPERIMENT_MATRIX.md` |
 | -- | **Human annotation of real tiles** | **Not started; blocks phases 5 to 8** |
 | 5 Architecture | Freeze the design on validation evidence | Open |
 | 6 Full experiments | Three or more seeds, ablations, baselines | Open |

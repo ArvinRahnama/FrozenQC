@@ -26,8 +26,67 @@ pilot, not the ones it selected, which lay on the edge of the search grid.
 
 ### P2. Do the void map and its link help?
 
-Running. The same network with and without them: 8 epochs of 3,000 tiles, started from the single-label
-network's weights, one seed. The result goes here whichever way it falls.
+The same network with and without both: 8 epochs of 3,000 tiles, started from the single-label network's
+weights, one seed, 13 minutes each on the laptop GPU. Drawn artifacts on 400 tiles from 57 validation
+patients:
+
+| | With void map and link | Without |
+| --- | ---: | ---: |
+| Mean Dice, 13 classes | 0.833 | **0.855** |
+| Mean average precision | 0.856 | **0.884** |
+| Ice, Dice [95% interval] | 0.911 [0.896, 0.925] | **0.925** [0.912, 0.938] |
+| Single voids, Dice | 0.804 | no such output |
+
+Graded tiles, 39 from 12 held-out patients: ice recall 0.79 with and 0.88 without; precision 0.66 and 0.72.
+
+**Result: no benefit.** The variant without them was slightly better almost everywhere. The intervals
+overlap for ice and for most classes, and one seed cannot separate a small loss from chance. Nothing here supports
+hypothesis H3.
+
+**What this does not settle.** The ice labels leave out the disputed tissue, which is where the link was
+meant to help, so this comparison could hardly have shown a benefit. It needs human labels, and the
+void map and the link tested apart.
+
+**Consequence.** The void map stays available because outlining single voids is useful in itself. It is not
+put forward as an improvement. Both runs record commit `2be057f`; they started one commit earlier, with
+identical training code.
+
+**Seen in close-ups.** Ice outlines follow real holes, including on TCGA-15-1446, which looks intact from
+afar. Large holes are outlined reliably. Fields of many small holes are often left out, and one torn area was
+called ice.
+
+### P3. Do drawn folds teach the model real ones?
+
+Three development slides with long dark bands, two of them unmistakable folds. The table shows the P2
+model with void map and link; the one without calls at most 0.003% of any of these sections fold. GrandQC, trained on real FFPE folds, for comparison.
+
+| Slide | GrandQC: share of section called fold | Ours | Share of GrandQC's folds ours finds |
+| --- | ---: | ---: | ---: |
+| TCGA-15-1446-01A-01-BS1 | 5.2% | 0.02% | 0.4% |
+| TCGA-26-6174-01A-01-BS1 | 9.0% | 0.00% | 0% |
+| TCGA-76-6285-01A-01-BS1 | 20.9% | 0.00% | 0% |
+
+**Result: no.** Dice on drawn folds is 0.89, and real folds get a probability near zero.
+
+GrandQC is not the truth here. It marks the bands but also whole tile-shaped blocks around them, and on
+TCGA-26-6174 it calls 75% of a largely readable section out of focus. Neither tool is usable for folds on
+frozen tissue as it stands.
+
+**A likely cause, not yet tested:** a real fold band is often as wide as a whole tile or wider. The
+network then sees uniformly dark tissue and no edge. That would make this the first concrete case for a
+wider view (experiment 3). Real folds as training examples are the other remedy.
+
+### P4. Does the tissue mask hide damage?
+
+It did. The inherited tissue detector leaves out tissue reduced to a thin lace. On TCGA-76-6285 it saw 2% and
+8% tissue in the two worst areas, while the model gave them a mean ice probability of 0.56 and 0.77. The
+mask then deleted the finding.
+
+The section is now found from any trace of material above glass. On ten slides from ten sites it grew
+by 5 to 42%. Ice on TCGA-76-6285 rose from 45% to 55% of the section, with the same model.
+
+The prior project uses the same detector, so its tissue areas and ice burdens may be too low on heavily
+damaged slides. That has not been checked there.
 
 ## Planned
 

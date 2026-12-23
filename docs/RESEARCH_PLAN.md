@@ -23,9 +23,13 @@ Each can fail. "Testable" says what stands in the way today.
 | Main risk | Drawn artifacts do not transfer | Voids also occur in fat, vessels and microcysts | Drawing an artifact into the centre of a wide view leaves a visible seam the network can cheat on |
 | Needs | Masks to evaluate | Masks, plus labelled confounders | Generators that draw on the wide view first |
 
-**Recommended: B**, built on A so that every part can be switched off. C waits until a pilot shows
-errors that more context would fix. A known obstacle is recorded above: context tiles need artifacts
-drawn consistently at both scales, or the seam gives the answer away.
+**First recommendation: B**, built on A so that every part can be switched off.
+
+**After the pilots of 23 December 2026: A, then real labels, then context.** B brought no benefit (P2), so A
+is the working model and B a hypothesis to test again on human labels. Real folds were missed
+completely (P3), and a wide fold band may simply not fit in a tile, which is the first concrete reason to try
+the context branch in C. Its known obstacle stands: context tiles need artifacts drawn consistently at both
+scales, or the seam gives the answer away. Tiles with real, hand-marked artifacts do not have that problem.
 
 ## Scope boundary with later papers
 

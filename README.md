@@ -4,7 +4,8 @@ Finds preparation and scanning artifacts in frozen-section H&E slides and writes
 each kind**, so a fold through ice-damaged tissue is reported as both.
 
 > **Research code, not validated.** No pathologist has annotated these slides yet, so there is no
-> accuracy figure for real artifacts. Read [`docs/KNOWN_LIMITATIONS.md`](docs/KNOWN_LIMITATIONS.md) first.
+> accuracy figure for real artifacts. In first checks the ice masks follow real damage, but **real folds are
+> missed**. Read [`docs/KNOWN_LIMITATIONS.md`](docs/KNOWN_LIMITATIONS.md) first.
 
 Classes: ice-crystal damage, fold, tear, fragmentation, chatter, compression, out of focus, air bubble,
 dark spot, foreign object, marking dye, pooled blood, staining defect. Individual ice voids are outlined

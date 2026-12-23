@@ -82,5 +82,5 @@ is the practical limit on training speed. Python 3.14, PyTorch 2.14 with CUDA 13
 
 1. Who can annotate, and whether they are a pathologist.
 2. Which organs to add, and how much disk to give them.
-3. Whether drawn artifacts may be used for training in this paper (`KNOWN_LIMITATIONS.md`, item 2).
+3. Whether drawn artifacts may be used for training in this paper (`KNOWN_LIMITATIONS.md`, item 3).
 4. Scanner and preparation laboratory per slide. The TCGA source site is only a proxy.
