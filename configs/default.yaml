@@ -1,0 +1,141 @@
+# FrozenQC configuration. Every tunable lives here.
+# Slide addresses are machine-specific: put them in configs/paths.local.yaml
+# (see configs/paths.example.yaml). Override one value with --set section.key=value.
+#
+# `artifactSeg` is the inherited single-label model, kept unchanged as a baseline.
+# `multilabel` is the FrozenQC model.
+paths:
+  slideRoots: []
+  cacheDir: cache
+  outputsDir: outputs
+  checkpointsDir: checkpoints
+  logsDir: logs
+tissue:
+  maskMaxSize: 2048
+  medianBlurKernel: 7
+  morphKernelSize: 5
+  minComponentAreaFraction: 0.0005
+  markerSaturation: 0.3
+  markerBlackValue: 0.2
+  glassValue: 0.9
+optimizer:
+  name: adamw
+  learningRate: 0.0002
+  weightDecay: 0.001
+  momentum: 0.9
+  beta1: 0.9
+  beta2: 0.999
+scheduler:
+  name: cosine
+  warmupEpochs: 0
+  minLrRatio: 0.01
+  plateauPatience: 5
+  plateauFactor: 0.5
+  polyPower: 1.0
+reproducibility:
+  seed: 42
+  deterministic: true
+artifactSeg:
+  enabled: false
+  checkpoint: ''
+  screenMpp: 2.0
+  candidateMpp: 1.0
+  fineMpp: 0.5
+  tileSize: 512
+  overlap: 0.25
+  poolTilesPerSlide: 40
+  poolWorkers: 0
+  poolScreenMpp: 4.0
+  poolCoarseMicrons: 256.0
+  poolStrideFraction: 0.75
+  minCoverage: 0.95
+  maxVacuoleFraction: 0.85
+  maxInkFraction: 0.002
+  minFocusScore: 0.85
+  maxDarkFraction: 0.03
+  maxSaturationOutliers: 0.01
+  vacuoleSolidDensity: 0.65
+  vacuoleUncertainDensity: 0.75
+  vacuoleOpeningMicrons: 20.0
+  syntheticCleanFraction: 0.25
+  syntheticMinArtifacts: 1
+  syntheticMaxArtifacts: 3
+  splitSeed: 42
+  validationFraction: 0.2
+  internalTestFraction: 0.15
+  externalSites:
+  - '32'
+  - '76'
+  architecture: unet-effnetb0
+  pretrained: true
+  loss: compound
+  classWeighting: true
+  crossEntropyWeight: 1.0
+  diceWeight: 1.0
+  focalTverskyWeight: 1.0
+  focalGamma: 2.0
+  tverskyAlpha: 0.3
+  tverskyBeta: 0.7
+  focalTverskyGamma: 0.75
+  epochs: 40
+  batchSize: 8
+  accumulation: 1
+  numWorkers: 4
+  amp: true
+  precision: auto
+  device: auto
+  gradClipNorm: 5.0
+  earlyStoppingPatience: 8
+  seed: 42
+  validateEvery: 1
+  augmentRotationDegrees: 12.0
+  augmentScaleJitter: 0.12
+  augmentBrightnessJitter: 0.1
+  augmentContrastJitter: 0.12
+  augmentStainJitter: 0.18
+  augmentProbability: 0.5
+  confidenceFloor: 0.5
+  minRegionMicrons2: 400.0
+  writeProbabilities: false
+  batchSizeInference: 8
+compute:
+  qcReadWorkers: 8
+multilabel:
+  encoder: timm-efficientnet-b0
+  decoder: unet
+  pretrained: true
+  initFrom: ''
+  voidHead: true
+  voidCoupling: true
+  dropout: 0.1
+  tileSize: 512
+  mpp: 0.5
+  voids:
+    clearOd: 0.1
+    minMicrons: 5.0
+    maxMicrons: 70.0
+    rimContrast: 0.1
+    windowMicrons: 60.0
+    fieldDensity: 0.1
+    footprintMicrons: 30.0
+  tilesPerSlide: 40
+  tilesPerEpoch: 4000
+  validationTiles: 600
+  epochs: 30
+  batchSize: 8
+  numWorkers: 6
+  learningRate: 0.0003
+  weightDecay: 0.001
+  diceWeight: 1.0
+  voidWeight: 0.5
+  positiveWeightCap: 10.0
+  patience: 8
+  seed: 42
+  overlap: 0.25
+  outputMpp: 2.0
+  batchSizeInference: 8
+  readWorkers: 8
+  minRegionMicrons2: 400.0
+  marginMicrons: 100.0
+  reviewEntropy: 0.9
+  writeProbabilities: false

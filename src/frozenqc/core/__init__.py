@@ -1,0 +1,1 @@
+"""FrozenQC core layer."""

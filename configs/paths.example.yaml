@@ -1,0 +1,10 @@
+# Copy to configs/paths.local.yaml and edit. The copy is not committed.
+# Slides are read from these addresses and never copied or modified.
+paths:
+  slideRoots:
+    - path: D:/slides/tcga-gbm
+      project: TCGA-GBM
+    # Slides fetched with `frozenqc download` are laid out as <root>/<project>/<file>,
+    # so the project is taken from the folder name.
+    - path: D:/slides/tcga-frozen
+  priorProjectDir: null

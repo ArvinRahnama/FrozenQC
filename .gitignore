@@ -1,0 +1,23 @@
+# Data, weights and generated results
+cache/
+outputs/
+checkpoints/
+logs/
+*.svs
+*.tif
+*.tiff
+*.pt
+*.pth
+*.npz
+
+# Machine-specific addresses
+configs/paths.local.yaml
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/

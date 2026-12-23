@@ -1,0 +1,1 @@
+"""FrozenQC application layer."""
