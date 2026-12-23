@@ -90,6 +90,7 @@ def _parser() -> argparse.ArgumentParser:
     listing.add_argument("--projects", nargs="+", required=True, help="for example TCGA-KIRC TCGA-LUAD")
     listing.add_argument("--patients", type=int, default=20, help="patients per project")
     listing.add_argument("--max-gb", type=float, default=100.0)
+    listing.add_argument("--besides", type=Path, nargs="+", default=[], help="lists whose patients are left out")
     listing.add_argument("--output", type=Path, default=Path("outputs/gdc"))
     get = add("gdc-download", _gdcDownload, "Download the chosen slides in full with the NIH's gdc-client.")
     get.add_argument("--manifest", type=Path, nargs="+", default=[Path("outputs/gdc/slides.csv")])
@@ -492,9 +493,11 @@ def _annotateImport(config: AppConfig, args: argparse.Namespace) -> None:
 
 
 def _gdcSelect(config: AppConfig, args: argparse.Namespace) -> None:
-    from frozenqc.data.gdc import chooseSlides, queryFrozenSlides, writeManifest
+    from frozenqc.data.gdc import chooseSlides, queryFrozenSlides, readManifest, writeManifest
 
-    slides = chooseSlides(queryFrozenSlides(args.projects), args.patients, args.max_gb, config.multilabel.seed)
+    taken = [slide for table in args.besides for slide in readManifest(table)]
+    found = queryFrozenSlides(args.projects)
+    slides = chooseSlides(found, args.patients, args.max_gb, config.multilabel.seed, taken)
     table = writeManifest(slides, args.output)
     print(f"{len(slides)} slides, {sum(s.sizeBytes for s in slides) / 1e9:.1f} GB: {table}")
 

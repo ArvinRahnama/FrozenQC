@@ -27,10 +27,11 @@ None of them comes with artifact marks.
 | 1 | 10 organs, 15 patients each | 150 | 35 GB | First step beyond the brain. 7 organs to learn from, 3 only for testing |
 | 2 | The other 21 TCGA cancer types, 15 patients each, 269 sites | 315 | 81 GB | Every TCGA cancer type is then covered. 18 to learn from, 3 only for testing |
 | 3 | HCMI, one slide each from 120 patients | 120 | 39 GB | **Never trained on.** The outside test, and the slides worth marking by hand |
-| 4 | More patients from sites not used yet | up to 400 | up to 95 GB | Only if stages 1 and 2 show that more helps |
+| 4 | 15 or 16 more patients for each of the 25 cancer types to learn from, sites not used yet first | 381 | 90 GB | A bigger training set |
 
-Stages 1 to 3 together: 585 slides, 156 GB. The lists are in `outputs/gdc/`, `outputs/gdc/stage2/` and
-`outputs/gdc/stage3/`; the choice is random with a fixed seed, one slide per patient, sites visited in turn.
+Together: 966 slides of 966 patients from 605 site codes, 246 GB. With the brain slides the dataset then has 2,063 slides.
+The lists are in `outputs/gdc/` and its folders `stage2` to `stage4`; the choice is random with a fixed seed, one slide
+per patient, sites visited in turn.
 
 ## Who learns and who tests
 
@@ -42,11 +43,12 @@ Stages 1 to 3 together: 585 slides, 156 GB. The lists are in `outputs/gdc/`, `ou
 * A site code stands for a hospital *and* a study, so one hospital can have several. Before claiming that a hospital
   was never seen, codes have to be joined by hospital name with the GDC's table of source sites.
 
-## Deciding on stage 4
+## Growing further
 
-Train the same network three times: on brain only, with half of the new training patients, with all of them. Compare on
-the organs kept for testing. If the score still rises from half to all by more than its uncertainty, get more; if not,
-more slides of the same kind are not what is missing.
+After stage 4 the disk is as full as it should get. TCGA has about 9,600 more patients outside the brain, some 2.2 TB, which
+would need an external drive. Whether that is worth it can be measured: train the same network on brain only, with half of
+the new training patients, and with all of them, and compare on the organs kept for testing. If the score still rises
+from half to all by more than its uncertainty, get more; if not, more slides of the same kind are not what is missing.
 
 ## What slides cannot solve
 
@@ -61,10 +63,10 @@ Slides are fetched complete with [gdc-client](https://gdc.cancer.gov/access-data
 
 ```
 frozenqc gdc-download --root dataset --window 00:00-05:00 \
-    --manifest outputs/gdc/slides.csv outputs/gdc/stage2/slides.csv outputs/gdc/stage3/slides.csv
+    --manifest outputs/gdc/slides.csv outputs/gdc/stage2/slides.csv outputs/gdc/stage3/slides.csv outputs/gdc/stage4/slides.csv
 ```
 
 An unfinished slide waits in `cache/gdc-client/` and is continued the next night. A slide enters `dataset/` only
 when it is complete and its checksum is right. Downloading stops when 100 GB of the disk are left (`--keep-free-gb`).
 
-Between 1 and 4 MB/s were measured here, 18 to 72 GB a night, so stages 1 to 3 take 3 to 9 nights.
+Between 1 and 4 MB/s were measured here, 18 to 72 GB a night, so all four stages take 4 to 14 nights.

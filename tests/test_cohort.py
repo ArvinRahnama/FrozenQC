@@ -117,6 +117,10 @@ def test_downloadsAreBalancedOverProjectsAndSites() -> None:
     assert sum(s.siteCode == "S2" for s in chosen) == 3
     small = gdc.chooseSlides(slides, 6, 4)
     assert sorted(s.project for s in small) == ["TCGA-A", "TCGA-A", "TCGA-B", "TCGA-B"]
+    known = [slide for slide in slides if slide.siteCode == "S1"][:40]
+    more = gdc.chooseSlides(slides, 5, 1000, taken=known)
+    assert not {s.patientId for s in more} & {s.patientId for s in known}
+    assert [s.siteCode for s in more if s.project == "TCGA-A"][0] == "S2"
 
 
 def test_portalAnswersAreFilteredToFrozenSlides() -> None:

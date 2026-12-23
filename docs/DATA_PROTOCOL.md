@@ -86,7 +86,8 @@ hours, pauses, and continues the next night. Files are checked against the porta
 Once the slides are there:
 
 ```bash
-frozenqc split-extend --hold-out TCGA-STAD TCGA-THCA TCGA-OV   # writes configs/splits/cohort_v2.json
+# writes configs/splits/cohort_v2.json
+frozenqc split-extend --hold-out TCGA-STAD TCGA-THCA TCGA-OV TCGA-UCEC TCGA-HNSC TCGA-SARC HCMI-CMDC
 frozenqc mine          # finds tissue to draw artifacts into
 frozenqc label-maps    # ice labels for wide views
 frozenqc train

@@ -11,15 +11,15 @@ Newest first. Update this file at the end of every working session.
 | Works | Any zoom from 0.25 to 8 um/px, one mask per artifact, annotation page, scoring against human labels |
 | Usable today | Ice and fold masks as a first draft for a person to correct |
 | Not verified | Classes learned from drawings only; see `KNOWN_LIMITATIONS.md` |
-| Running | Nightly download of 150 slides from ten organs, 00:00 to 05:00, Windows task "FrozenQC NIH download" |
+| Running | Nightly download of 966 slides, 00:00 to 05:00, Windows task "FrozenQC NIH download" |
 | Blocks any accuracy claim | **No human annotations** |
 
 ## When the download is complete
 
-`logs/gdc-download.log` then says "150 of 150 slides". Run in this order:
+`logs/gdc-download.log` then says "966 of 966 slides". Run in this order:
 
 ```bash
-frozenqc split-extend --hold-out TCGA-STAD TCGA-THCA TCGA-OV
+frozenqc split-extend --hold-out TCGA-STAD TCGA-THCA TCGA-OV TCGA-UCEC TCGA-HNSC TCGA-SARC HCMI-CMDC
 frozenqc mine
 frozenqc label-maps
 frozenqc --set multilabel.initFrom=checkpoints/multilabel/<best model>/best.pt train
@@ -34,7 +34,7 @@ frozenqc --set multilabel.initFrom=checkpoints/multilabel/<best model>/best.pt t
 
 ### 23 December 2026, night
 
-* Planned three more stages of data, see `DATASET_PLAN.md`, and drew up the lists for stages 2 and 3.
+* Planned four stages of data, 966 slides, see `DATASET_PLAN.md`. All of them are queued; the download began at 23:30.
 * Downloads now use gdc-client of the NIH. Tested with real slides: fetching, continuing after a stop, checksums.
 
 ### 23 December 2026, afternoon

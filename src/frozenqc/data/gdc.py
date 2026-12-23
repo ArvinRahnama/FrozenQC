@@ -115,18 +115,30 @@ def parseHits(payload: dict, project: str) -> list[RemoteSlide]:
 
 
 def chooseSlides(
-    slides: Iterable[RemoteSlide], patientsPerProject: int, maxGigabytes: float, seed: int = 42
+    slides: Iterable[RemoteSlide],
+    patientsPerProject: int,
+    maxGigabytes: float,
+    seed: int = 42,
+    taken: Iterable[RemoteSlide] = (),
 ) -> list[RemoteSlide]:
     """Pick one slide per patient, spread over source sites, within a size budget.
 
     Sites are visited in turn, so a project is not represented by its largest
     contributor. Projects are visited in turn too, so a budget that runs out
     shortens every project instead of dropping the last ones.
+
+    Patients on earlier lists (``taken``) are left out, and sites that are not on
+    them come first.
     """
     generator = random.Random(seed)
+    taken = list(taken)
+    knownPatients = {slide.patientId for slide in taken}
+    knownSites = {(slide.project, slide.siteCode) for slide in taken}
     queues: dict[str, list[RemoteSlide]] = {}
     byProject: dict[str, dict[str, dict[str, list[RemoteSlide]]]] = {}
     for slide in sorted(slides, key=lambda item: item.fileName):
+        if slide.patientId in knownPatients:
+            continue
         byProject.setdefault(slide.project, {}).setdefault(slide.siteCode, {}).setdefault(
             slide.patientId, []
         ).append(slide)
@@ -137,6 +149,7 @@ def chooseSlides(
             generator.shuffle(patients)
             columns.append([generator.choice(sites[site][patient]) for patient in patients])
         generator.shuffle(columns)
+        columns.sort(key=lambda column: (project, column[0].siteCode) in knownSites)
         order = [
             column[row]
             for row in range(max(map(len, columns)))
