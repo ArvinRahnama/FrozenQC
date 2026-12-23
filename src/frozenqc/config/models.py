@@ -469,7 +469,7 @@ class MultiLabelConfig:
     validationTiles: int = 800
     epochs: int = 30
     batchSize: int = 8
-    numWorkers: int = 6
+    numWorkers: int = 5
     learningRate: float = 3e-4
     weightDecay: float = 1e-3
     diceWeight: float = 1.0

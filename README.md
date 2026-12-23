@@ -21,7 +21,10 @@ cp configs/paths.example.yaml configs/paths.local.yaml   # then enter where your
 frozenqc info
 ```
 
-Slides are read from where they are. They are never copied or changed.
+Put slides in `dataset/<project>/`, or enter other folders. Slides are never changed.
+
+Slides scanned at any magnification from 40x down to about 5x are read. Every spot is looked at close up and
+from afar, and the answers are combined; see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## Use
 
@@ -49,6 +52,7 @@ Results are in `outputs/predictions/<run>/<slide>/`:
 ```bash
 frozenqc import-prior       # optional: reuse results of the earlier project
 frozenqc mine               # find tissue that artifacts can be drawn into
+frozenqc ice-maps           # measure ice damage, as labels for wide views
 frozenqc train              # --resume continues an interrupted run
 frozenqc evaluate --model checkpoints/multilabel/<run>
 ```

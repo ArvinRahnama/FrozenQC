@@ -2,8 +2,10 @@
 
 ## Slides
 
-Slides are listed by address in `configs/paths.local.yaml`, which is not committed. A missing drive or a
-duplicated slide stops the program. Only frozen sections (`TS`, `BS`, `MS`) are indexed.
+Slides are in `dataset/<project>/`, which is not committed. The 1,097 TCGA-GBM slides were copied from the prior
+project on 23 December 2026 and compared byte for byte. Other folders can be added in
+`configs/paths.local.yaml`. A missing folder or a duplicated slide stops the program. Only frozen sections
+(`TS`, `BS`, `MS`) are indexed.
 
 ## Label sources
 
@@ -31,6 +33,9 @@ For each class a pixel is present, absent or unknown. Unknown pixels enter neith
 | Clear areas wider than 70 um in the source tile | Tear, fragmentation, ice |
 | Out of focus | Single voids |
 | Outside a hand-drawn region | Everything |
+| The zoom cannot show the class | That class |
+| Much darker than the rest of the view | Fold, dark spot, debris, blood, staining, dye |
+| Ink-coloured | Everything that describes the tissue |
 
 ## What counts as ice (draft, to be agreed with the pathologist)
 
@@ -60,13 +65,29 @@ Questions the pathologist has to settle before marking starts:
 
 Repeat with `--arm validation` for tiles that may be used to choose thresholds.
 
-## Adding organs
+## More organs
+
+Chosen on 23 December 2026: 150 slides, 35 GB, one per patient, from ten organs with 15 source sites each:
+breast (BRCA), kidney (KIRC), lung (LUAD), liver (LIHC), colon (COAD), prostate (PRAD), thyroid (THCA), skin
+(SKCM), stomach (STAD) and ovary (OV). Several have natural holes that could be mistaken for ice: fat, air
+spaces, tubules, follicles. Melanin in skin is a test for dark spots.
 
 ```bash
-frozenqc gdc-select --projects TCGA-KIRC TCGA-LUAD TCGA-COAD TCGA-BRCA TCGA-LIHC --patients 20 --max-gb 60
-frozenqc gdc-download --root D:/slides/tcga-frozen
+frozenqc gdc-select --projects TCGA-BRCA TCGA-KIRC ... --patients 15 --max-gb 60
+frozenqc gdc-download --root dataset --window 00:00-05:00
 ```
 
-One slide per patient is chosen, spread over source sites, within the size limit. Downloads resume and
-are checked against the portal's checksum. Afterwards add the folder to `configs/paths.local.yaml`, and
-make a new split version before anything is trained on the new patients.
+With `--window` the download keeps to those hours, pauses, and continues the next night. Files are checked
+against the portal's checksum.
+
+Once the slides are there:
+
+```bash
+frozenqc split-extend --hold-out TCGA-STAD TCGA-THCA TCGA-OV   # writes configs/splits/cohort_v2.json
+frozenqc mine          # finds tissue to draw artifacts into
+frozenqc ice-maps      # ice labels for wide views
+frozenqc train
+```
+
+Stomach, thyroid and ovary were chosen for the held-out organs before any of their slides was looked at.
+Nobody already assigned changes arm.

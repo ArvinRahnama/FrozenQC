@@ -142,7 +142,7 @@ multilabel:
   validationTiles: 800
   epochs: 30
   batchSize: 8
-  numWorkers: 6
+  numWorkers: 5
   learningRate: 0.0003
   weightDecay: 0.001
   diceWeight: 1.0

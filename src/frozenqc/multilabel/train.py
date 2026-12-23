@@ -253,7 +253,8 @@ def learnFusion(network: Any, config: AppConfig, split: CohortSplit, device: str
             return network(standardise(images, device), torch.full((len(images),), zoom, device=device)).float()
 
     evidence = []
-    for image, targets, patient in buildLoader(canvases, 1, min(4, settings.numWorkers), joined=_one):
+    # Building a canvas takes over 2 GB per process, so two at a time and no more.
+    for image, targets, patient in buildLoader(canvases, 1, min(2, settings.numWorkers), joined=_one):
         answers = canvasEvidence(
             predict, image, targets, settings.zooms, settings.tileSize, settings.batchSizeInference, device
         )
@@ -321,99 +322,32 @@ def train(config: AppConfig, resume: bool = False) -> Path:
     # Read now, not at the end: a commit made during a long run is not the code that ran.
     commit = captureGitCommit()
 
-    tiles = buildViews(config, split, "train", True)
-    sampler = EpochSampler(tiles.specs, settings.tilesPerEpoch, settings.seed)
-    loader = buildLoader(tiles, settings.batchSize, settings.numWorkers, sampler)
-    validation = loadFixedBatches(config, split, "validation")
-    _logger.info(
-        "%s: %d training positions from %d patients, %d validation views (%.0f s to prepare).",
-        identifier, len(tiles), len({s.patientId for s in tiles.specs}),
-        sum(len(batch[3]) for batch in validation), time.time() - started,
-    )
-
     network = buildNetwork(config).to(device)
-    weights = _measurePositiveWeights(loader, sampler, device, settings.positiveWeightCap)
-    _logger.info("Positive weights: %s", _named(weights.tolist()))
-    loss = MultiLabelLoss(weights, settings.diceWeight, settings.voidWeight if settings.voidHead else 0.0).to(device)
-    optimizer = torch.optim.AdamW(
-        network.parameters(), lr=settings.learningRate, weight_decay=settings.weightDecay
-    )
-    steps = settings.epochs * len(loader)
-    warmup = max(1, int(steps * _WARMUP_SHARE))
-    scheduler = torch.optim.lr_scheduler.LambdaLR(
-        optimizer,
-        lambda step: min(1.0, (step + 1) / warmup)
-        * (0.01 + 0.99 * 0.5 * (1 + math.cos(math.pi * min(1.0, step / steps)))),
-    )
     history: list[dict[str, Any]] = []
-    best, bestEpoch, first = -1.0, -1, 0
+    best, bestEpoch, first, finished = -1.0, -1, 0, False
+    state: dict[str, Any] | None = None
     lastPath = directory / "last.pt"
     if resume and lastPath.is_file():
         state = torch.load(lastPath, map_location="cpu", weights_only=True)
         network.load_state_dict(state["model"])
-        optimizer.load_state_dict(state["optimizer"])
-        scheduler.load_state_dict(state["scheduler"])
         history, best, bestEpoch = state["history"], state["best"], state["bestEpoch"]
         first = state["epoch"] + 1
-        _logger.info("Resuming at epoch %d.", first + 1)
+        commit = state.get("gitCommit", commit)
+        finished = first >= settings.epochs or first - 1 - bestEpoch >= settings.patience
+        _logger.info("Resuming %s after epoch %d%s.", identifier, first, ", training is complete" if finished else "")
 
-    for epoch in range(first, settings.epochs):
-        tick = time.time()
-        sampler.epoch = epoch
-        network.train()
-        total = torch.zeros((), device=device)
-        for images, targets, zooms, _ in loader:
-            present, known = unpack(targets.to(device, non_blocking=True))
-            with amp.autocast():
-                logits = network(standardise(images, device), zooms.to(device))
-            value = loss(logits, present, known)
-            amp.backward(value)
-            amp.optimizerStep(
-                optimizer, lambda: torch.nn.utils.clip_grad_norm_(network.parameters(), 5.0)
-            )
-            optimizer.zero_grad(set_to_none=True)
-            scheduler.step()
-            total += value.detach()
-        trained = time.time() - tick
-        byZoom = {
-            zoom: channelMetrics(item, bestThresholds(item.total()))
-            for zoom, item in evaluateBatches(network, validation, device, amp).items()
-        }
-        precision = {zoom: macro(s, "averagePrecision", CHANNEL_COUNT) for zoom, s in byZoom.items()}
-        score = float(np.mean(list(precision.values())))
-        if score > best:
-            best, bestEpoch = score, epoch
-        history.append(
-            {
-                "epoch": epoch, "loss": float(total) / len(loader), "macroAp": score,
-                "apByZoom": precision,
-                "ap": {zoom: {i.name: i.averagePrecision for i in s} for zoom, s in byZoom.items()},
-                "seconds": time.time() - tick,
-            }
+    validation = loadFixedBatches(config, split, "validation")
+    if not finished:
+        best, bestEpoch = _fit(
+            config, split, network, validation, directory, state, history, (first, best, bestEpoch), device, amp, commit
         )
-        _logger.info(
-            "Epoch %d/%d: loss %.3f, validation AP %.3f (%s) (%.0f s, %.1f views/s).",
-            epoch + 1, settings.epochs, history[-1]["loss"], score,
-            ", ".join(f"{zoom:g} um: {value:.3f}" for zoom, value in precision.items()),
-            history[-1]["seconds"], len(sampler) / trained,
-        )
-        state = {
-            "model": network.state_dict(), "optimizer": optimizer.state_dict(),
-            "scheduler": scheduler.state_dict(), "history": history, "best": best,
-            "bestEpoch": bestEpoch, "epoch": epoch,
-        }
-        torch.save(state, lastPath)
-        if bestEpoch == epoch:
-            torch.save({"model": network.state_dict()}, directory / "best.pt")
-        if epoch - bestEpoch >= settings.patience:
-            _logger.info("No improvement for %d epochs; stopping.", settings.patience)
-            break
 
     network.load_state_dict(
         torch.load(directory / "best.pt", map_location="cpu", weights_only=True)["model"]
     )
     final = evaluateBatches(network, validation, device, amp)
-    del validation, loader
+    # The canvases of the last step are large; nothing else should be in memory then.
+    del validation
     single = {
         zoom: {
             "thresholds": bestThresholds(item.total()).tolist(),
@@ -455,6 +389,115 @@ def train(config: AppConfig, resume: bool = False) -> Path:
     (directory / "model.json").write_text(json.dumps(record, indent=1), encoding=TEXT_ENCODING)
     _logger.info("Wrote %s", directory)
     return directory
+
+
+def _fit(
+    config: AppConfig,
+    split: CohortSplit,
+    network: Any,
+    validation: list[Any],
+    directory: Path,
+    state: dict[str, Any] | None,
+    history: list[dict[str, Any]],
+    progress: tuple[int, float, int],
+    device: str,
+    amp: Any,
+    commit: str,
+) -> tuple[float, int]:
+    """Run the epochs that are left and return the best score and its epoch."""
+    settings = config.multilabel
+    first, best, bestEpoch = progress
+    tiles = buildViews(config, split, "train", True)
+    sampler = EpochSampler(tiles.specs, settings.tilesPerEpoch, settings.seed)
+    loader = buildLoader(tiles, settings.batchSize, settings.numWorkers, sampler)
+    _logger.info(
+        "%s: %d training positions from %d patients, %d validation views.",
+        directory.name, len(tiles), len({s.patientId for s in tiles.specs}),
+        sum(len(batch[3]) for batch in validation),
+    )
+    weights = _measurePositiveWeights(loader, sampler, device, settings.positiveWeightCap)
+    _logger.info("Positive weights: %s", _named(weights.tolist()))
+    loss = MultiLabelLoss(weights, settings.diceWeight, settings.voidWeight if settings.voidHead else 0.0).to(device)
+    optimizer = torch.optim.AdamW(
+        network.parameters(), lr=settings.learningRate, weight_decay=settings.weightDecay
+    )
+    steps = settings.epochs * len(loader)
+    warmup = max(1, int(steps * _WARMUP_SHARE))
+    scheduler = torch.optim.lr_scheduler.LambdaLR(
+        optimizer,
+        lambda step: min(1.0, (step + 1) / warmup)
+        * (0.01 + 0.99 * 0.5 * (1 + math.cos(math.pi * min(1.0, step / steps)))),
+    )
+    if state is not None:
+        optimizer.load_state_dict(state["optimizer"])
+        scheduler.load_state_dict(state["scheduler"])
+
+    for epoch in range(first, settings.epochs):
+        tick = time.time()
+        sampler.epoch = epoch
+        network.train()
+        total = torch.zeros((), device=device)
+        for images, targets, zooms, _ in loader:
+            present, known = unpack(targets.to(device, non_blocking=True))
+            with amp.autocast():
+                logits = network(standardise(images, device), zooms.to(device))
+            value = loss(logits, present, known)
+            amp.backward(value)
+            amp.optimizerStep(
+                optimizer, lambda: torch.nn.utils.clip_grad_norm_(network.parameters(), 5.0)
+            )
+            optimizer.zero_grad(set_to_none=True)
+            scheduler.step()
+            total += value.detach()
+        trained = time.time() - tick
+        byZoom = {
+            zoom: channelMetrics(item, bestThresholds(item.total()))
+            for zoom, item in evaluateBatches(network, validation, device, amp).items()
+        }
+        precision = {zoom: macro(s, "averagePrecision", CHANNEL_COUNT) for zoom, s in byZoom.items()}
+        score = float(np.mean(list(precision.values())))
+        if score > best:
+            best, bestEpoch = score, epoch
+        history.append(
+            {
+                "epoch": epoch, "loss": float(total) / len(loader), "macroAp": score,
+                "apByZoom": precision,
+                "ap": {zoom: {i.name: i.averagePrecision for i in s} for zoom, s in byZoom.items()},
+                "seconds": time.time() - tick,
+            }
+        )
+        _logger.info(
+            "Epoch %d/%d: loss %.3f, validation AP %.3f (%s) (%.0f s, %.1f views/s).",
+            epoch + 1, settings.epochs, history[-1]["loss"], score,
+            ", ".join(f"{zoom:g} um: {value:.3f}" for zoom, value in precision.items()),
+            history[-1]["seconds"], len(sampler) / trained,
+        )
+        torch.save(
+            {
+                "model": network.state_dict(), "optimizer": optimizer.state_dict(),
+                "scheduler": scheduler.state_dict(), "history": history, "best": best,
+                "bestEpoch": bestEpoch, "epoch": epoch, "gitCommit": commit,
+            },
+            directory / "last.pt",
+        )
+        if bestEpoch == epoch:
+            torch.save({"model": network.state_dict()}, directory / "best.pt")
+        if epoch - bestEpoch >= settings.patience:
+            _logger.info("No improvement for %d epochs; stopping.", settings.patience)
+            break
+    _stopWorkers(loader)
+    return best, bestEpoch
+
+
+def _stopWorkers(loader: Any) -> None:
+    """End a loader's processes now instead of whenever it is collected.
+
+    Each holds about 2 GB on Windows.
+    """
+    iterator = getattr(loader, "_iterator", None)
+    if iterator is not None:
+        iterator._shutdown_workers()  # noqa: SLF001 - the loader offers no public way
+        loader._iterator = None  # noqa: SLF001
 
 
 def metricRecord(accumulator: HistogramAccumulator, thresholds: np.ndarray) -> dict[str, Any]:

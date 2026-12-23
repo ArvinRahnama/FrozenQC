@@ -29,6 +29,5 @@ Ordered by how much they restrict what may be claimed.
     section or the scanner.
 12. **TCGA frozen sections are not intraoperative ones.** They were cut to check banked tissue. Results
     do not carry over to the operating theatre without a separate study.
-13. **Slides coarser than about 0.6 um/px are refused.** Ice voids cannot be seen in them.
-14. **The download command is untested against the live portal**, which this network cannot reach. Its
-    selection, resume and checksum logic is covered by tests with a stand-in server.
+13. **Slides coarser than about 0.6 um/px are read without the close view.** Single ice voids cannot be
+    outlined in them, and results are less certain.

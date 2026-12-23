@@ -1,32 +1,57 @@
 # Model
 
+## Seeing wide and close
+
+One network looks at a slide at several zooms, and the answers are combined for every spot.
+
+| View | Resolution | One view covers | Shows best |
+| --- | ---: | ---: | --- |
+| Close | 0.5 um/px | 0.26 mm | Single ice voids, focus, fine cracks |
+| Middle | 2 um/px | 1 mm | Fields of damage, tears, debris |
+| Wide | 8 um/px | 4 mm | Folds, dye, staining, large tears |
+
+**Any zoom.** The network is trained on views from 0.25 um/px (a 40x scan) to 8 um/px, with random zooms in
+between, and is told the zoom of each view. A single picture at any of these zooms can be segmented by itself.
+On a slide, zooms finer than the scan allows are left out, so a slide scanned at 2 um/px is still read, from
+the middle and wide views. `multilabel.zooms` chooses the zooms that are combined.
+
+**What a view cannot show is not asked of it.** `configs/taxonomy.yaml` gives the range of zooms in which each
+artifact can be recognised. Outside it the class is unknown in training and has no say on the slide.
+
 ## Output
 
-For a tile of 512 px at 0.5 um/px the network returns 14 independent maps: 13 artifact classes and the
-individual ice voids. Each has its own sigmoid, threshold and temperature, so any combination of classes
-can be present at a pixel.
+Every view returns 14 independent maps: 13 artifact classes and the individual ice voids. Each has its own
+sigmoid and threshold, so any combination of classes can be present at a pixel.
 
 ## Structure
 
 ```
-tile -> encoder (EfficientNet-B0) -> U-Net decoder -> features
-features -> 13 artifact maps ------------------------------> ice + correction -> 13 maps
-features -> void map -> frequency within 30 and 60 um -> correction                 1 map
-                        (no gradient back)
+view + zoom -> encoder (EfficientNet-B0) -> U-Net decoder -> 13 artifact maps + void map
+                     ^ zoom scales and shifts      ^
+close, middle, wide answers -> weights per class -> one probability per class and pixel
 ```
 
-**Why a void map.** Low staining is ambiguous; a sharply rimmed clear space is not. The void map has a
-target that can be measured and that a person can check at a glance.
+The zoom enters twice, at the deepest features and at the decoder's output, and starts without effect.
 
-**Why the link goes one way.** The ice field is a judgement with unsettled labels. If its gradient reached
-the void map, voids would bend towards whatever the field labels say and stop being evidence.
+**Combining the zooms.** For each class a logistic model weighs the answers at the available zooms. Weights
+cannot be negative. They are learned on 2 mm canvases of validation tissue in which artifacts are drawn once
+and then viewed at every zoom, so all views agree on what is there. Separate weights are learned for slides
+that lack the closest zooms.
 
-**What is new and what is not.** Encoder, decoder, sigmoid outputs and the loss are standard. The
-candidate contribution is separating the measurable void from the judged field and conditioning one on
-the other. The first pilot found **no benefit** (P2 in `EXPERIMENT_MATRIX.md`), so it is a hypothesis, not a
-result.
+An earlier version fed the frequency of voids into the ice output. It brought no benefit (pilot P2) and was
+removed. The void map is kept because outlining single voids is useful in itself.
 
-`multilabel.voidHead` and `multilabel.voidCoupling` switch the two parts off for ablation.
+**What is new and what is not.** Encoder, decoder, zoom conditioning, multi-scale fusion and the loss are all
+known techniques. No claim of novelty rests on them.
+
+## Labels in wide views
+
+A wide view nearly always contains real folds, tears or ink that nobody has labelled. Calling them absent would
+teach that they are normal. Three checks mark them unknown instead: tissue much darker than the rest of the
+view, clear gaps inside the section, and ink-coloured areas.
+
+Ice voids vanish in wide views, so ice there is labelled from maps measured beforehand at 1 um/px
+(`frozenqc ice-maps`).
 
 ## Loss
 
@@ -37,14 +62,14 @@ plus Dice for classes that occur in the batch. Classes are averaged equally. The
 
 1. The section is found at 8 um/px from any trace of material above glass, so tissue thinned to a lace by
    ice stays in. Ink is included and a 100 um margin kept, so marked areas and debris at the edge are examined.
-2. Tiles overlap by 25% and are blended with a cosine window. Only one tile height is held on the GPU.
+2. Wide and middle views run first and are kept as small maps. The close view then walks the slide row by row
+   and each finished row is combined with them. Tiles overlap by 25%.
 3. Masks are written at 2 um/px by default. Regions under 400 um2 are dropped, except voids. Classes that
    describe the tissue are cut to the tissue.
 4. Each mask pixel maps to slide coordinates by one factor, stored in `summary.json`.
 
 ## Uncertainty
 
-One temperature per class is fitted on validation tiles. The uncertainty map is the largest binary
-entropy over the classes; pixels above `reviewEntropy` are counted as needing manual review. This is
-calibrated confidence from one network. It does not capture what the network has never seen; an
-ensemble over seeds is planned for the final comparison.
+The uncertainty map is the largest binary entropy of the combined probabilities; pixels above `reviewEntropy`
+are counted as needing manual review. It is calibrated on drawn artifacts and does not capture what the
+network has never seen. An ensemble over seeds is planned for the final comparison.
