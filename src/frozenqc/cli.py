@@ -12,10 +12,14 @@ from pathlib import Path
 from frozenqc.config.models import AppConfig
 from frozenqc.config.service import DEFAULT_CONFIG, LOCAL_PATHS, loadConfig
 from frozenqc.core.constants import TEXT_ENCODING
-from frozenqc.core.exceptions import ConfigurationError, ResearchPlatformError
+from frozenqc.core.exceptions import ConfigurationError, DatasetError, ResearchPlatformError
 from frozenqc.utils.logging import configureLogging, getLogger
 
 _logger = getLogger(__name__)
+
+_CLIENT_PAGE = "https://gdc.cancer.gov/access-data/gdc-data-transfer-tool"
+# Slides handed to gdc-client in one go.
+_CLIENT_SLIDES = 6
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -87,10 +91,13 @@ def _parser() -> argparse.ArgumentParser:
     listing.add_argument("--patients", type=int, default=20, help="patients per project")
     listing.add_argument("--max-gb", type=float, default=100.0)
     listing.add_argument("--output", type=Path, default=Path("outputs/gdc"))
-    get = add("gdc-download", _gdcDownload, "Download the chosen slides, with resume and checksums.")
-    get.add_argument("--manifest", type=Path, default=Path("outputs/gdc/slides.csv"))
+    get = add("gdc-download", _gdcDownload, "Download the chosen slides in full with the NIH's gdc-client.")
+    get.add_argument("--manifest", type=Path, nargs="+", default=[Path("outputs/gdc/slides.csv")])
     get.add_argument("--root", type=Path, required=True)
-    get.add_argument("--workers", type=int, default=3)
+    get.add_argument("--tool", type=Path, default=Path("tools/gdc-client/gdc-client.exe"))
+    get.add_argument("--incoming", type=Path, default=Path("cache/gdc-client"), help="where unfinished slides wait")
+    get.add_argument("--connections", type=int, default=6)
+    get.add_argument("--keep-free-gb", type=float, default=100.0, help="stop before the disk gets fuller than this")
     get.add_argument("--window", metavar="HH:MM-HH:MM", help="download only in these hours, then pause")
     return parser
 
@@ -493,46 +500,51 @@ def _gdcSelect(config: AppConfig, args: argparse.Namespace) -> None:
 
 
 def _gdcDownload(config: AppConfig, args: argparse.Namespace) -> None:
-    from concurrent.futures import ThreadPoolExecutor
+    import shutil
 
-    from frozenqc.data.gdc import DailyWindow, download, isComplete, readManifest
+    from frozenqc.data.gdc import DailyWindow, collect, isComplete, readManifest, runClient
 
-    slides = readManifest(args.manifest)
+    if not args.tool.is_file():
+        raise DatasetError(f"{args.tool} is missing. Get gdc-client from {_CLIENT_PAGE} and put it there.")
+    slides = [slide for table in args.manifest for slide in readManifest(table)]
     window = DailyWindow.parse(args.window) if args.window else None
+    args.root.mkdir(parents=True, exist_ok=True)
 
     def allowed() -> bool:
         return window is None or window.isOpen()
 
-    def fetch(slide) -> bool:
-        """Return whether the slide should be tried again."""
-        try:
-            download(slide, args.root, allowed=allowed)
-        except (OSError, ResearchPlatformError) as error:
-            _logger.warning("%s: %s", slide.fileName, error)
-            return True
-        if isComplete(slide, args.root):
-            _logger.info("ready: %s/%s", slide.project, slide.fileName)
-        return False
-
     def missing() -> list:
-        return [slide for slide in slides if not isComplete(slide, args.root)]
+        return [slide for slide in slides if not (isComplete(slide, args.root) or collect(slide, args.incoming, args.root))]
+
+    def fits(some: list) -> bool:
+        free = shutil.disk_usage(args.root).free
+        return free - sum(slide.sizeBytes for slide in some) >= args.keep_free_gb * 1e9
 
     todo = missing()
     _logger.info("%d of %d slides still to download.", len(todo), len(slides))
     if todo and not allowed():
         _logger.info("Outside the allowed hours %s; nothing downloaded.", args.window)
         return
-    rounds = 0
+    idle = 0
     while todo and allowed():
-        with ThreadPoolExecutor(max(1, args.workers)) as pool:
-            troubled = any(list(pool.map(fetch, todo)))
-        todo = missing()
-        rounds += 1
-        # Without a window a few rounds must do; inside one, keep trying until it closes.
-        if todo and (window is None and rounds >= 4):
+        # A few at a time, so that finished slides are in place early. After a round
+        # without success the next ones get their turn.
+        start = idle * _CLIENT_SLIDES % len(todo)
+        some = todo[start:start + _CLIENT_SLIDES]
+        if not fits(some):
+            _logger.warning("Stopped to keep %.0f GB of the disk free.", args.keep_free_gb)
             break
-        if todo and troubled and allowed():
-            time.sleep(60)
+        runClient(some, args.incoming, args.tool, args.connections, allowed)
+        left = missing()
+        idle = idle + 1 if len(left) == len(todo) else 0
+        todo = left
+        _logger.info("%d of %d slides are complete.", len(slides) - len(todo), len(slides))
+        if idle:
+            # Without a window a few rounds must do; inside one, keep trying until it closes.
+            if window is None and idle >= 4:
+                break
+            if allowed():
+                time.sleep(60)
     _logger.info("%d of %d slides are in %s.", len(slides) - len(todo), len(slides), args.root)
 
 

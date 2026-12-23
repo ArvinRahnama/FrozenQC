@@ -1,9 +1,9 @@
 """Finding and downloading more frozen sections from the NCI Genomic Data Commons.
 
 Purpose:
-    Build a balanced download list of open-access TCGA frozen slides, so the cohort
-    can grow beyond one organ without fetching all 18,000 of them, and download it
-    with checksums and resume.
+    Build a balanced download list of open-access frozen slides, so the cohort can grow
+    beyond one organ without fetching all 18,000 of them, and fetch complete slides with
+    gdc-client, the download tool the NIH provides.
 
     On the GDC portal frozen sections are the slides whose experimental strategy is
     "Tissue Slide"; "Diagnostic Slide" is FFPE and is not requested.
@@ -18,11 +18,15 @@ import csv
 import hashlib
 import json
 import random
+import shutil
+import subprocess
+import sys
 import urllib.request
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
 from datetime import datetime, time
 from pathlib import Path
+from time import sleep
 
 from frozenqc.core.constants import TEXT_ENCODING
 from frozenqc.core.exceptions import DatasetError
@@ -32,8 +36,9 @@ from frozenqc.utils.logging import getLogger
 _logger = getLogger(__name__)
 
 FILES_URL = "https://api.gdc.cancer.gov/files"
-DATA_URL = "https://api.gdc.cancer.gov/data"
 _CHUNK = 1 << 20
+# Outside TCGA a file name does not tell how the tissue was kept; the portal does.
+_FROZEN_METHODS = frozenset({"Frozen", "Snap Frozen", "OCT"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,7 +76,7 @@ def queryFrozenSlides(projects: Iterable[str], timeout: float = 60.0) -> list[Re
                     for key, value in terms.items()
                 ],
             },
-            "fields": "file_id,file_name,md5sum,file_size",
+            "fields": "file_id,file_name,md5sum,file_size,cases.samples.preservation_method",
             "size": "10000",
         }
         request = urllib.request.Request(
@@ -95,6 +100,10 @@ def parseHits(payload: dict, project: str) -> list[RemoteSlide]:
     for hit in payload["data"]["hits"]:
         parsed = parseSlideName(hit["file_name"])
         if parsed is None or parsed[3] not in FROZEN_SECTION_CODES:
+            continue
+        samples = [sample for case in hit.get("cases", ()) for sample in case.get("samples", ())]
+        kept = {sample.get("preservation_method") for sample in samples}
+        if "FFPE" in kept or (not hit["file_name"].startswith("TCGA-") and not (kept and kept <= _FROZEN_METHODS)):
             continue
         slides.append(
             RemoteSlide(
@@ -153,10 +162,7 @@ def writeManifest(slides: list[RemoteSlide], directory: Path) -> Path:
         writer = csv.DictWriter(stream, list(RemoteSlide.__dataclass_fields__))
         writer.writeheader()
         writer.writerows(asdict(slide) for slide in slides)
-    with (directory / "gdc_manifest.txt").open("w", encoding=TEXT_ENCODING, newline="\n") as stream:
-        stream.write("id\tfilename\tmd5\tsize\tstate\n")
-        for slide in slides:
-            stream.write(f"{slide.fileId}\t{slide.fileName}\t{slide.md5}\t{slide.sizeBytes}\treleased\n")
+    _writeClientManifest(slides, directory / "gdc_manifest.txt")
     return table
 
 
@@ -206,52 +212,74 @@ def isComplete(slide: RemoteSlide, root: Path) -> bool:
     return target.is_file() and target.stat().st_size == slide.sizeBytes
 
 
-def download(
-    slide: RemoteSlide, root: Path, timeout: float = 120.0, allowed: Callable[[], bool] = lambda: True
-) -> Path | None:
-    """Download one slide to ``<root>/<project>/<file>`` and verify its checksum.
+def collect(slide: RemoteSlide, incoming: Path, root: Path) -> bool:
+    """Check a slide gdc-client has finished and move it to ``<root>/<project>/<file>``.
 
-    A finished file is not fetched again and a partial one is continued.
-
-    Args:
-        slide: What to download.
-        root: Where to put it.
-        timeout: Seconds without data before giving up.
-        allowed: Asked again and again; once it says no, the download pauses and
-            keeps what it has.
+    gdc-client writes to ``<incoming>/<file id>/`` and gives a file its real name only
+    when all of it is there.
 
     Returns:
-        The file, or ``None`` if the download was paused.
-
-    Raises:
-        DatasetError: If the checksum does not match.
+        Whether the slide is now in place.
     """
-    target = root / slide.project / slide.fileName
-    if isComplete(slide, root):
-        return target
-    if not allowed():
-        return None
-    target.parent.mkdir(parents=True, exist_ok=True)
-    partial = target.with_suffix(target.suffix + ".part")
-    have = partial.stat().st_size if partial.is_file() else 0
-    if have < slide.sizeBytes:
-        request = urllib.request.Request(
-            f"{DATA_URL}/{slide.fileId}", headers={"Range": f"bytes={have}-"} if have else {}
-        )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            # A server that ignores the range sends the whole file again.
-            mode = "ab" if have and response.status == 206 else "wb"
-            with partial.open(mode) as stream:
-                while block := response.read(_CHUNK):
-                    stream.write(block)
-                    if not allowed():
-                        return None
+    folder = incoming / slide.fileId
+    finished = folder / slide.fileName
+    if not finished.is_file():
+        return False
     digest = hashlib.md5(usedforsecurity=False)
-    with partial.open("rb") as stream:
+    with finished.open("rb") as stream:
         while block := stream.read(_CHUNK):
             digest.update(block)
     if digest.hexdigest() != slide.md5:
-        partial.unlink()
-        raise DatasetError(f"{slide.fileName} failed its checksum and was removed; run again.")
-    partial.replace(target)
-    return target
+        _logger.warning("%s failed its checksum and is fetched again.", slide.fileName)
+        shutil.rmtree(folder)
+        return False
+    target = root / slide.project / slide.fileName
+    target.parent.mkdir(parents=True, exist_ok=True)
+    finished.replace(target)
+    shutil.rmtree(folder, ignore_errors=True)
+    return True
+
+
+def runClient(
+    slides: list[RemoteSlide], incoming: Path, tool: Path, connections: int, allowed: Callable[[], bool]
+) -> None:
+    """Let gdc-client fetch some slides in full; stop it when time is up.
+
+    What it has fetched of an unfinished slide stays and is continued next time.
+    """
+    incoming.mkdir(parents=True, exist_ok=True)
+    manifest = incoming / "manifest.txt"
+    _writeClientManifest(slides, manifest)
+    command = [
+        str(tool.resolve()), "download", "-m", str(manifest.resolve()), "-d", str(incoming.resolve()),
+        "-n", str(connections), "--retry-amount", "10", "--wait-time", "10", "--color_off",
+        "--log-file", str((incoming / "gdc-client.log").resolve()),
+    ]
+    windows = sys.platform == "win32"
+    process = subprocess.Popen(
+        command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        creationflags=subprocess.CREATE_NO_WINDOW if windows else 0,
+    )
+    try:
+        while process.poll() is None:
+            if not allowed():
+                return
+            sleep(1)
+    finally:
+        if process.poll() is None:
+            if windows:
+                # The tool starts a second process of itself, which has to end too.
+                subprocess.run(
+                    ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                    capture_output=True, check=False, creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+            else:
+                process.terminate()
+            process.wait(30)
+
+
+def _writeClientManifest(slides: list[RemoteSlide], path: Path) -> None:
+    with path.open("w", encoding=TEXT_ENCODING, newline="\n") as stream:
+        stream.write("id\tfilename\tmd5\tsize\tstate\n")
+        for slide in slides:
+            stream.write(f"{slide.fileId}\t{slide.fileName}\t{slide.md5}\t{slide.sizeBytes}\treleased\n")

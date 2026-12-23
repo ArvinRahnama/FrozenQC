@@ -32,6 +32,11 @@ frozenqc --set multilabel.initFrom=checkpoints/multilabel/<best model>/best.pt t
 
 ## Log
 
+### 23 December 2026, night
+
+* Planned three more stages of data, see `DATASET_PLAN.md`, and drew up the lists for stages 2 and 3.
+* Downloads now use gdc-client of the NIH. Tested with real slides: fetching, continuing after a stop, checksums.
+
 ### 23 December 2026, afternoon
 
 * Copied the 1,097 slides into `dataset/` and compared them byte for byte.

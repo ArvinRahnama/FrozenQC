@@ -62,7 +62,8 @@ Settings are in `configs/default.yaml`; change one with `--set multilabel.epochs
 ## More slides and annotations
 
 `frozenqc gdc-select` and `gdc-download` fetch frozen slides of other organs from the NIH Genomic Data
-Commons. `frozenqc annotate-export` writes a page for marking artifacts in a browser. Both are described
+Commons with the NIH's own tool; [`docs/DATASET_PLAN.md`](docs/DATASET_PLAN.md) says which and why.
+`frozenqc annotate-export` writes a page for marking artifacts in a browser. Both are described
 in [`docs/DATA_PROTOCOL.md`](docs/DATA_PROTOCOL.md).
 
 ## Documents
@@ -70,6 +71,7 @@ in [`docs/DATA_PROTOCOL.md`](docs/DATA_PROTOCOL.md).
 | | |
 | --- | --- |
 | [Progress](docs/PROGRESS.md) | What is done, what is next |
+| [Dataset plan](docs/DATASET_PLAN.md) | Which slides come next, and what each is for |
 | [Audit](docs/REPOSITORY_AUDIT.md) | What the data and code really contain |
 | [Research plan](docs/RESEARCH_PLAN.md), [gap](docs/RESEARCH_GAP.md), [literature](docs/LITERATURE_REVIEW.md) | Why |
 | [Model](docs/ARCHITECTURE.md), [data](docs/DATA_PROTOCOL.md), [evaluation](docs/EVALUATION_PROTOCOL.md) | How |

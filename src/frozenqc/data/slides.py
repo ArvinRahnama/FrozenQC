@@ -90,11 +90,16 @@ class DatasetManifest:
 def parseSlideName(name: str) -> tuple[str, str, str, str] | None:
     """Return ``(slideId, patientId, siteCode, sectionCode)`` from a file name.
 
+    TCGA writes the kind of section into the name. The slides of the Human Cancer Models
+    Initiative do not say; ``gdc-select`` lists only those the portal calls frozen.
+
     Returns:
-        ``None`` when the name is not a TCGA slide barcode.
+        ``None`` when the name is neither kind of barcode.
     """
     slideId = name.split(".", 1)[0]
     fields = slideId.split("-")
+    if fields[0] == "HCM" and len(fields) >= 6:
+        return slideId, "-".join(fields[:4]), fields[1], "TS"
     if len(fields) != 6 or fields[0] != "TCGA":
         return None
     return slideId, "-".join(fields[:3]), fields[1], fields[5][:2].upper()

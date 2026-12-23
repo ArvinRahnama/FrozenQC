@@ -73,13 +73,15 @@ breast (BRCA), kidney (KIRC), lung (LUAD), liver (LIHC), colon (COAD), prostate 
 (SKCM), stomach (STAD) and ovary (OV). Several have natural holes that could be mistaken for ice: fat, air
 spaces, tubules, follicles. Melanin in skin is a test for dark spots.
 
+This is stage 1 of the [dataset plan](DATASET_PLAN.md), which goes on to every TCGA cancer type and to an outside test.
+
 ```bash
 frozenqc gdc-select --projects TCGA-BRCA TCGA-KIRC ... --patients 15 --max-gb 60
 frozenqc gdc-download --root dataset --window 00:00-05:00
 ```
 
-With `--window` the download keeps to those hours, pauses, and continues the next night. Files are checked
-against the portal's checksum.
+Complete slides are fetched with gdc-client, the tool the NIH provides. With `--window` the download keeps to those
+hours, pauses, and continues the next night. Files are checked against the portal's checksum.
 
 Once the slides are there:
 

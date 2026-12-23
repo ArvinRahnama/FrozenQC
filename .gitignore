@@ -5,6 +5,7 @@ outputs/
 checkpoints/
 logs/
 *.svs
+tools/
 *.tif
 *.tiff
 *.pt

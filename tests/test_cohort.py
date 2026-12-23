@@ -126,40 +126,30 @@ def test_portalAnswersAreFilteredToFrozenSlides() -> None:
     assert [s.patientId for s in gdc.parseHits(payload, "TCGA-KIRC")] == ["TCGA-A3-0002"]
 
 
-def test_downloadResumesAndVerifies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    content = bytes(range(256)) * 40
-    ranges = []
+def test_slidesOutsideTcgaCountAsFrozenOnlyIfThePortalSaysSo() -> None:
+    def hit(name: str, *methods: str) -> dict:
+        samples = [{"preservation_method": method} for method in methods]
+        return {"file_id": "1", "md5sum": "0", "file_size": 5, "file_name": name, "cases": [{"samples": samples}]}
 
-    class Response:
-        def __init__(self, data: bytes, status: int) -> None:
-            self.data, self.status = data, status
+    hits = [hit("HCM-BROD-0041-C64-01A-01-S1-HE.x.svs", "Frozen"), hit("HCM-BROD-0042-C64-01B-01-S1-HE.x.svs", "FFPE"),
+            hit("HCM-BROD-0043-C64-01A-01-S1-HE.x.svs"), hit("TCGA-A3-0002-01A-01-BS1.x.svs", "FFPE"),
+            hit("TCGA-A3-0003-01A-01-BS1.x.svs", "Unknown")]
+    kept = gdc.parseHits({"data": {"hits": hits}}, "X")
+    assert [s.patientId for s in kept] == ["HCM-BROD-0041-C64", "TCGA-A3-0003"]
 
-        def read(self, size: int) -> bytes:
-            block, self.data = self.data[:size], self.data[size:]
-            return block
 
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
-            return None
-
-    def answer(request, timeout):
-        start = int(request.headers.get("Range", "bytes=0-")[6:-1])
-        ranges.append(start)
-        return Response(content[start:], 206 if start else 200)
-
-    monkeypatch.setattr(gdc.urllib.request, "urlopen", answer)
+def test_onlyCompleteAndIntactSlidesReachTheDataset(tmp_path: Path) -> None:
+    content = b"slide" * 100
     good = gdc.RemoteSlide("1", "a.svs", hashlib.md5(content).hexdigest(), len(content), "TCGA-X", "P", "S")
-    (tmp_path / "TCGA-X").mkdir()
-    (tmp_path / "TCGA-X" / "a.svs.part").write_bytes(content[:1000])
-    assert gdc.download(good, tmp_path).read_bytes() == content and ranges == [1000]
-    gdc.download(good, tmp_path)
-    assert ranges == [1000]
     bad = gdc.RemoteSlide("2", "b.svs", "0" * 32, len(content), "TCGA-X", "P", "S")
-    with pytest.raises(DatasetError):
-        gdc.download(bad, tmp_path)
-    assert not (tmp_path / "TCGA-X" / "b.svs").exists()
+    incoming, root = tmp_path / "incoming", tmp_path / "root"
+    touch(incoming, "1/a.svs.partial")
+    assert not gdc.collect(good, incoming, root) and (incoming / "1" / "a.svs.partial").is_file()
+    for slide in (good, bad):
+        (incoming / slide.fileId).mkdir(exist_ok=True)
+        (incoming / slide.fileId / slide.fileName).write_bytes(content)
+    assert gdc.collect(good, incoming, root) and gdc.isComplete(good, root) and not (incoming / "1").exists()
+    assert not gdc.collect(bad, incoming, root) and not gdc.isComplete(bad, root) and not (incoming / "2").exists()
 
 
 def test_unknownSettingsAreErrorsAndOverridesApply(tmp_path: Path) -> None:
@@ -186,7 +176,9 @@ def test_touchingRegionsAreScoredAsOneBlock() -> None:
     assert sorted(_blocks(regions)) == [(0, 0, 90, 90), (500, 0, 520, 9)]
 
 
-def test_downloadsKeepToTheirHoursAndPauseWithoutLoss(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_downloadsKeepToTheirHours(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+    import sys
     from datetime import datetime
 
     window = gdc.DailyWindow.parse("04:00-09:00")
@@ -197,23 +189,22 @@ def test_downloadsKeepToTheirHoursAndPauseWithoutLoss(tmp_path: Path, monkeypatc
     with pytest.raises(DatasetError):
         gdc.DailyWindow.parse("4am")
 
-    class Endless:
-        status = 200
+    tool = tmp_path / "gdc-client"
+    started = []
+    real = subprocess.Popen
 
-        def read(self, size: int) -> bytes:
-            return b"x" * 100
+    def popen(command, **options):
+        if command[0] == str(tool.resolve()):
+            started.append(real([sys.executable, "-c", "import time; time.sleep(60)"], **options))
+            return started[-1]
+        return real(command, **options)
 
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
-            return None
-
-    monkeypatch.setattr(gdc.urllib.request, "urlopen", lambda request, timeout: Endless())
-    answers = iter([True, True, True, False])
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    answers = iter([True, False])
     slide = gdc.RemoteSlide("1", "a.svs", "0", 10**6, "TCGA-X", "P", "S")
-    assert gdc.download(slide, tmp_path, allowed=lambda: next(answers)) is None
-    assert (tmp_path / "TCGA-X" / "a.svs.part").stat().st_size == 300
+    gdc.runClient([slide], tmp_path / "incoming", tool, 2, lambda: next(answers))
+    assert started[0].poll() is not None
+    assert (tmp_path / "incoming" / "manifest.txt").read_text().splitlines()[1] == "1\ta.svs\t0\t1000000\treleased"
 
 
 def test_newOrgansJoinWithoutMovingAnyone(tmp_path: Path) -> None:
