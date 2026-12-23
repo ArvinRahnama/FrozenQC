@@ -181,7 +181,8 @@ def buildViews(config: AppConfig, split: CohortSplit, arm: str, training: bool) 
         specs = tuple(sorted(specs, key=lambda spec: (spec.patientId, spec.y, spec.x, spec.slideId)))
     return MultiLabelViews(
         specs,
-        ViewReader(OpenSlideReader(), access),
+        # Every loader thread has a reader of its own, so each keeps only a few open.
+        ViewReader(OpenSlideReader(), access, maxOpen=8),
         buildCompositor(config),
         buildIceMaps(config),
         buildFoldMaps(config),

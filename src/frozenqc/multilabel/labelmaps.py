@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from pathlib import Path
+from threading import Lock
 
 import cv2
 import numpy as np
 
-_KEPT = 24
+# One cache for the whole process. Loader threads work on the same few slides, and a
+# cache each would hold the same maps ten times over.
+_KEPT = 40
+_recent: OrderedDict[Path, np.ndarray] = OrderedDict()
+_lock = Lock()
 
 
 class LabelMapStore:
@@ -22,7 +28,6 @@ class LabelMapStore:
         """
         self.directory = directory
         self._mpp = mpp
-        self._recent: dict[str, np.ndarray] = {}
 
     def path(self, slideId: str) -> Path:
         """Return where a slide's map is kept."""
@@ -38,17 +43,25 @@ class LabelMapStore:
         partial = self.directory / f"{slideId}.partial.png"
         cv2.imwrite(str(partial), labels)
         partial.replace(self.path(slideId))
+        with _lock:
+            _recent.pop(self.path(slideId), None)
 
     def load(self, slideId: str) -> np.ndarray:
         """Return a slide's whole map."""
-        if slideId not in self._recent:
-            if len(self._recent) >= _KEPT:
-                self._recent.pop(next(iter(self._recent)))
-            labels = cv2.imread(str(self.path(slideId)), cv2.IMREAD_GRAYSCALE)
-            if labels is None:
-                raise FileNotFoundError(self.path(slideId))
-            self._recent[slideId] = labels
-        return self._recent[slideId]
+        path = self.path(slideId)
+        with _lock:
+            if path in _recent:
+                _recent.move_to_end(path)
+                return _recent[path]
+        labels = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+        if labels is None:
+            raise FileNotFoundError(path)
+        labels.setflags(write=False)
+        with _lock:
+            _recent[path] = labels
+            while len(_recent) > _KEPT:
+                _recent.popitem(last=False)
+        return labels
 
     def crop(self, slideId: str, leftUm: float, topUm: float, sizePx: int, mpp: float) -> np.ndarray:
         """Return the labels under a view, by position in microns from the slide corner."""
