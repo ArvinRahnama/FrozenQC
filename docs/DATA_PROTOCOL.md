@@ -18,7 +18,8 @@ project on 23 December 2026 and compared byte for byte. Other folders can be add
 | `rule` | Output of an image rule | yes | no |
 | `model` | Another model's prediction | no | no |
 
-The multi-label model is trained on `synthetic` labels and, for ice, `rule` labels. The 57 inherited
+The multi-label model is trained on `synthetic` labels and, for ice and folds, also on `rule` labels measured on
+real tissue. The 57 inherited
 `assisted` regions are kept but not used by it.
 
 ## Three-valued labels

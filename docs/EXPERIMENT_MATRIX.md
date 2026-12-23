@@ -88,6 +88,40 @@ by 5 to 42%. Ice on TCGA-76-6285 rose from 45% to 55% of the section, with the s
 The prior project uses the same detector, so its tissue areas and ice burdens may be too low on heavily
 damaged slides. That has not been checked there.
 
+### P5. Does seeing wide help?
+
+One network trained on views from 0.25 to 8 um/px, 12 epochs of 5,000 views, drawn artifacts only. The
+answers at 0.5, 2 and 8 um/px were combined with learned weights and scored on 60 canvases of 2 mm from 57
+validation patients, each patient with weights learned without them.
+
+| Views | Mean Dice, 13 classes, drawn artifacts |
+| --- | ---: |
+| Close only (0.5 um/px) | 0.629 |
+| Middle only (2 um/px) | 0.639 |
+| Wide only (8 um/px) | 0.107 |
+| Combined | **0.705** |
+
+These canvases are harder than the tiles of P2 and the numbers cannot be compared with it. Staining defects
+were not recognised at all on them (Dice 0.00).
+
+**On real folds** the combination still found next to nothing (at most 0.8% of what GrandQC marks). Looking at
+each zoom by itself showed why. Mean fold probability on the dark band, against elsewhere:
+
+| Slide | 0.5 and 1 um/px | 2 um/px | 4 um/px | 8 um/px |
+| --- | ---: | ---: | ---: | ---: |
+| TCGA-15-1446 | 0.00 | 0.00 | 0.00 | **0.35** / 0.00 |
+| TCGA-26-6174 | 0.02 or less | 0.00 | **0.83** / 0.15 | 0.00 |
+| TCGA-76-6285 | 0.03 or less | 0.24 / 0.01 | **0.32** / 0.00 | **0.31** / 0.00 |
+
+Every real fold was seen by a wide view and none by a close one, and the close view then outvoted the wide
+ones. **Wide views are necessary for folds.** Which one works differs from fold to fold, so drawn folds are
+still a poor teacher.
+
+**Consequences.** The closest view has no say on folds. The 4 um/px view joined the combination. Folds are now
+also learned from real tissue: `foldmaps.py` measures long, narrow strips at least 1.6 times as dense as the
+tissue on both sides. Of 20 such strips looked at, about 16 were convincing folds or wrinkles, judged by eye and
+not by a pathologist. It found 894 strips on 253 slides of the training and validation patients.
+
 ## Planned
 
 Priority 1 comes first. "Blocked by" is what has to exist before the result would mean anything.

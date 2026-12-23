@@ -8,7 +8,8 @@ One network looks at a slide at several zooms, and the answers are combined for 
 | --- | ---: | ---: | --- |
 | Close | 0.5 um/px | 0.26 mm | Single ice voids, focus, fine cracks |
 | Middle | 2 um/px | 1 mm | Fields of damage, tears, debris |
-| Wide | 8 um/px | 4 mm | Folds, dye, staining, large tears |
+| Wide | 4 um/px | 2 mm | Folds, dye |
+| Widest | 8 um/px | 4 mm | Large folds, dye, staining, large tears |
 
 **Any zoom.** The network is trained on views from 0.25 um/px (a 40x scan) to 8 um/px, with random zooms in
 between, and is told the zoom of each view. A single picture at any of these zooms can be segmented by itself.
@@ -28,7 +29,7 @@ sigmoid and threshold, so any combination of classes can be present at a pixel.
 ```
 view + zoom -> encoder (EfficientNet-B0) -> U-Net decoder -> 13 artifact maps + void map
                      ^ zoom scales and shifts      ^
-close, middle, wide answers -> weights per class -> one probability per class and pixel
+close, middle and wide answers -> weights per class -> one probability per class and pixel
 ```
 
 The zoom enters twice, at the deepest features and at the decoder's output, and starts without effect.
@@ -50,8 +51,9 @@ A wide view nearly always contains real folds, tears or ink that nobody has labe
 teach that they are normal. Three checks mark them unknown instead: tissue much darker than the rest of the
 view, clear gaps inside the section, and ink-coloured areas.
 
-Ice voids vanish in wide views, so ice there is labelled from maps measured beforehand at 1 um/px
-(`frozenqc label-maps`).
+Two artifacts are also labelled on real tissue, from maps measured beforehand (`frozenqc label-maps`). Ice is
+measured at 1 um/px, because single voids vanish in wide views. Folds are measured on the overview as long,
+narrow, dense strips; anything dark that is not clearly a strip stays unknown.
 
 ## Loss
 
