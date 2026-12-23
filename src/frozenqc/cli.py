@@ -46,8 +46,13 @@ def _parser() -> argparse.ArgumentParser:
 
     add("info", _info, "Show the indexed cohort and the split.")
     add("import-prior", _importPrior, "Copy small reusable files from the prior project. Slides are not copied.")
+    grow = add("split-extend", _splitExtend, "Assign newly downloaded patients to training, validation or held-out organs.")
+    grow.add_argument("--hold-out", nargs="+", default=[], metavar="PROJECT", help="organs never trained on")
     mine = add("mine", _mine, "Find tissue tiles that artifacts can be drawn into.")
     mine.add_argument("--limit", type=int)
+    ice = add("ice-maps", _iceMaps, "Measure ice damage on whole slides, as labels for wide views.")
+    ice.add_argument("--per-patient", type=int, default=1, help="slides per patient")
+    ice.add_argument("--workers", type=int, default=10)
     fit = add("train", _train, "Fit the multi-label model.")
     fit.add_argument("--resume", action="store_true")
     test = add("evaluate", _evaluate, "Score a model on real tiles.")
@@ -82,6 +87,7 @@ def _parser() -> argparse.ArgumentParser:
     get.add_argument("--manifest", type=Path, default=Path("outputs/gdc/slides.csv"))
     get.add_argument("--root", type=Path, required=True)
     get.add_argument("--workers", type=int, default=3)
+    get.add_argument("--window", metavar="HH:MM-HH:MM", help="download only in these hours, then pause")
     return parser
 
 
@@ -110,16 +116,43 @@ def _importPrior(config: AppConfig, args: argparse.Namespace) -> None:
         print(f"{count:5d} new file(s)  {item}")
 
 
+def _splitExtend(config: AppConfig, args: argparse.Namespace) -> None:
+    from frozenqc.data.slides import indexSlides
+    from frozenqc.data.splits import (
+        SPLIT_DIRECTORY,
+        extendSplit,
+        loadSplit,
+        newestSplit,
+        writeSplit,
+    )
+
+    version, _ = newestSplit()
+    old = loadSplit()
+    slides = indexSlides(config.paths.slideRoots).slides
+    unknown = set(args.hold_out) - {slide.project for slide in slides}
+    if unknown:
+        raise ConfigurationError(f"No slides of {', '.join(sorted(unknown))}.")
+    new = extendSplit(old, ((s.patientId, s.project) for s in slides), args.hold_out, seed=config.multilabel.seed)
+    added = {arm: len(new.arms[arm]) - len(old.arms.get(arm, ())) for arm in new.arms}
+    if not any(added.values()):
+        print("Every patient is already assigned.")
+        return
+    path = SPLIT_DIRECTORY / f"cohort_v{version + 1}.json"
+    writeSplit(new, f"Version {version} plus newly downloaded organs. Held out: {', '.join(args.hold_out) or 'none'}.", path)
+    print(f"wrote {path}; new patients: { {arm: count for arm, count in added.items() if count} }")
+
+
 def _mine(config: AppConfig, args: argparse.Namespace) -> None:
     from frozenqc.application.artifactseg_use_cases import MineCleanPoolUseCase
     from frozenqc.artifactseg.factory import buildCleanPoolStore, buildMiner, resolvePoolConcurrency
     from frozenqc.data.slides import DatasetManifest, indexSlides
-    from frozenqc.data.splits import LOCKED_ARM, loadSplit
+    from frozenqc.data.splits import LOCKED_ARM, ORGAN_ARM, loadSplit
     from frozenqc.wsi.reader import OpenSlideReader
 
-    locked = loadSplit().patients(LOCKED_ARM, unlock=True)
+    split = loadSplit()
+    locked = split.patients(LOCKED_ARM, unlock=True) | frozenset(split.arms.get(ORGAN_ARM, ()))
     manifest = indexSlides(config.paths.slideRoots)
-    # Locked patients are left out here, so no tile of theirs can reach training.
+    # Locked patients and held-out organs stay out, so no tile of theirs can reach training.
     manifest = DatasetManifest(tuple(p for p in manifest.patients if p.patientId not in locked))
     slideWorkers, readWorkers = resolvePoolConcurrency(config)
     s = config.artifactSeg
@@ -130,6 +163,51 @@ def _mine(config: AppConfig, args: argparse.Namespace) -> None:
     ).run(manifest, limit=args.limit)
     print(f"{summary.processed} mined, {summary.skipped} already done, {summary.failed} failed, "
           f"{summary.totalTiles} tiles")
+
+
+def _iceMaps(config: AppConfig, args: argparse.Namespace) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    import cv2
+
+    from frozenqc.artifactseg.factory import buildCleanPoolStore, screenOf
+    from frozenqc.data.slides import indexSlides
+    from frozenqc.data.splits import loadSplit
+    from frozenqc.multilabel.icemaps import IceMapStore, measureSlide
+    from frozenqc.wsi.reader import OpenSlideReader
+
+    split = loadSplit()
+    pool = buildCleanPoolStore(config)
+    mined = set(pool.slideIdsWithTiles())
+    screen = screenOf(config.artifactSeg)
+    store = IceMapStore(config.paths.cacheDir, screen, config.multilabel.voids)
+    wanted = []
+    for arm in ("validation", "train"):
+        members = split.patients(arm)
+        for patient in indexSlides(config.paths.slideRoots).patients:
+            if patient.patientId in members:
+                slides = [s for s in patient.slides if s.slideId in mined]
+                wanted += slides[: args.per_patient]
+    todo = [slide for slide in wanted if not store.has(slide.slideId)]
+    print(f"{len(wanted)} slides, {len(wanted) - len(todo)} already measured", flush=True)
+    cv2.setNumThreads(1)
+
+    def measure(slide) -> str | None:
+        record = pool.load(slide.slideId)
+        try:
+            with OpenSlideReader().open(slide.slidePath) as handle:
+                store.write(slide.slideId, measureSlide(handle, float(record["nativeMpp"]), screen, config.multilabel.voids))
+        except (OSError, ResearchPlatformError) as error:
+            return f"{slide.slideId}: {error}"
+        return None
+
+    started = time.time()
+    with ThreadPoolExecutor(max(1, args.workers)) as workers:
+        for number, problem in enumerate(workers.map(measure, todo), 1):
+            if problem:
+                print("failed:", problem, flush=True)
+            if number % 20 == 0 or number == len(todo):
+                print(f"{number}/{len(todo)} after {(time.time() - started) / 60:.1f} min", flush=True)
 
 
 def _train(config: AppConfig, args: argparse.Namespace) -> None:
@@ -166,7 +244,7 @@ def _evaluate(config: AppConfig, args: argparse.Namespace) -> None:
     split = loadSplit()
     seen = split.patients("train") | split.patients("validation")
     heldOut = frozenset(t.patientId for t in benchmark.tiles) - seen
-    extents = {record["identifier"]: benchmarkExtents(benchmark, segmenter.segmentTile)}
+    extents = {record["identifier"]: benchmarkExtents(benchmark, lambda rgb: segmenter.segmentTile(rgb, benchmark.mpp))}
     stored = json.loads((benchmark.directory / "predictions.json").read_text(encoding=TEXT_ENCODING))
     for name, label in (("best", "single-label baseline"), ("density rule", "density rule")):
         rows = {}
@@ -190,53 +268,40 @@ def _evaluate(config: AppConfig, args: argparse.Namespace) -> None:
 
 
 def _evaluateHuman(config: AppConfig, args: argparse.Namespace) -> None:
-    import numpy as np
-
-    from frozenqc.artifactseg.dataset import SlideAccess, SlidePixelCache
     from frozenqc.artifactseg.factory import buildAnnotationStore
     from frozenqc.data.slides import indexSlides
     from frozenqc.data.splits import loadSplit
-    from frozenqc.multilabel.evaluate import (
-        coveringTiles,
-        humanOnly,
-        rasteriseMultiLabel,
-        scoreTargets,
-    )
+    from frozenqc.multilabel.evaluate import humanOnly, scoreSlide
+    from frozenqc.multilabel.metrics import HistogramAccumulator
     from frozenqc.multilabel.train import TARGET_NAMES, metricRecord
     from frozenqc.wsi.reader import OpenSlideReader
 
     split = loadSplit()
     members = split.patients(args.human, unlock=args.unlock_test)
-    segmenter, record = _segmenter(config, args.model)
-    trained = record["settings"]
+    config = dataclasses.replace(
+        config, multilabel=dataclasses.replace(config.multilabel, writeProbabilities=True)
+    )
+    segmenter, _ = _segmenter(config, args.model)
     slides = indexSlides(config.paths.slideRoots).bySlideId()
     store = buildAnnotationStore(config)
-    work, access = [], {}
+    accumulator = HistogramAccumulator(TARGET_NAMES)
+    regionCount = slideCount = 0
     for slideId in store.slideIds():
         annotations = store.load(slideId)
         if annotations is None or slideId not in slides or slides[slideId].patientId not in members:
             continue
         regions = humanOnly(annotations.regions)
-        if regions:
-            slide = slides[slideId]
-            access[slideId] = SlideAccess(slideId, slide.patientId, slide.slidePath, annotations.nativeMpp)
-            work.append((slide, annotations.nativeMpp, regions))
-    if not work:
+        if not regions:
+            continue
+        with OpenSlideReader().open(slides[slideId].slidePath) as handle:
+            maps = segmenter.run(handle)
+        scoreSlide(accumulator, maps, regions, slides[slideId].patientId)
+        regionCount += len(regions)
+        slideCount += 1
+    if not slideCount:
         raise ConfigurationError(f"No human annotations for the {args.human} arm. Import some with 'annotate-import'.")
-    pixels = SlidePixelCache(OpenSlideReader(), access)
-    size = trained["tileSize"]
-
-    def tiles():
-        for slide, native, regions in work:
-            level0Tile = int(round(size * trained["mpp"] / native))
-            for x, y in coveringTiles(regions, level0Tile):
-                targets = rasteriseMultiLabel(regions, (x, y), (size, size), level0Tile / size)
-                yield pixels.read(slide.slideId, x, y, size, trained["mpp"]), targets, slide.patientId
-
-    accumulator = scoreTargets(segmenter, tiles(), TARGET_NAMES)
-    thresholds = segmenter.calibratedThresholds().cpu().numpy().ravel()
-    result = metricRecord(accumulator, np.asarray(thresholds))
-    result |= {"arm": args.human, "slides": len(work), "regions": sum(len(r) for _, _, r in work),
+    result = metricRecord(accumulator, segmenter.thresholds)
+    result |= {"arm": args.human, "slides": slideCount, "regions": regionCount,
                "splitFingerprint": split.fingerprint}
     path = args.model / f"human_{args.human}.json"
     path.write_text(json.dumps(result, indent=1), encoding=TEXT_ENCODING)
@@ -357,23 +422,45 @@ def _gdcSelect(config: AppConfig, args: argparse.Namespace) -> None:
 def _gdcDownload(config: AppConfig, args: argparse.Namespace) -> None:
     from concurrent.futures import ThreadPoolExecutor
 
-    from frozenqc.data.gdc import download, readManifest
+    from frozenqc.data.gdc import DailyWindow, download, isComplete, readManifest
 
     slides = readManifest(args.manifest)
+    window = DailyWindow.parse(args.window) if args.window else None
 
-    def fetch(slide) -> str | None:
+    def allowed() -> bool:
+        return window is None or window.isOpen()
+
+    def fetch(slide) -> bool:
+        """Return whether the slide should be tried again."""
         try:
-            download(slide, args.root)
+            download(slide, args.root, allowed=allowed)
         except (OSError, ResearchPlatformError) as error:
-            return f"{slide.fileName}: {error}"
-        return None
+            _logger.warning("%s: %s", slide.fileName, error)
+            return True
+        if isComplete(slide, args.root):
+            _logger.info("ready: %s/%s", slide.project, slide.fileName)
+        return False
 
-    with ThreadPoolExecutor(max(1, args.workers)) as pool:
-        problems = [problem for problem in pool.map(fetch, slides) if problem]
-    print(f"{len(slides) - len(problems)} of {len(slides)} slides ready in {args.root}")
-    for problem in problems:
-        print("  failed:", problem)
-    print("Add this root to configs/paths.local.yaml under paths.slideRoots.")
+    def missing() -> list:
+        return [slide for slide in slides if not isComplete(slide, args.root)]
+
+    todo = missing()
+    _logger.info("%d of %d slides still to download.", len(todo), len(slides))
+    if todo and not allowed():
+        _logger.info("Outside the allowed hours %s; nothing downloaded.", args.window)
+        return
+    rounds = 0
+    while todo and allowed():
+        with ThreadPoolExecutor(max(1, args.workers)) as pool:
+            troubled = any(list(pool.map(fetch, todo)))
+        todo = missing()
+        rounds += 1
+        # Without a window a few rounds must do; inside one, keep trying until it closes.
+        if todo and (window is None and rounds >= 4):
+            break
+        if todo and troubled and allowed():
+            time.sleep(60)
+    _logger.info("%d of %d slides are in %s.", len(slides) - len(todo), len(slides), args.root)
 
 
 if __name__ == "__main__":

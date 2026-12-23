@@ -46,6 +46,7 @@ class ArtifactClass:
     definition: str
     confounders: tuple[str, ...]
     labels: tuple[str, ...]
+    zoom: tuple[float, float]
 
     @property
     def colour(self) -> tuple[int, int, int]:
@@ -70,6 +71,7 @@ def loadTaxonomy(path: Path = TAXONOMY_PATH) -> tuple[ArtifactClass, ...]:
                     **entry,
                     "confounders": tuple(entry["confounders"]),
                     "labels": tuple(entry["labels"]),
+                    "zoom": tuple(float(edge) for edge in entry["zoom"]),
                 }
             )
         except (TypeError, KeyError) as error:
@@ -102,6 +104,22 @@ TARGET_COUNT = CHANNEL_COUNT + 1
 def bit(channel: int) -> int:
     """Return the bit of a channel in a packed ``uint16`` mask."""
     return 1 << channel
+
+
+# Voids are a few microns wide and cannot be made out in wider views than this.
+VOID_ZOOM = (0.25, 1.0)
+# Views are drawn with some jitter around the nominal zoom.
+_ZOOM_TOLERANCE = 1.3
+
+
+def hiddenBits(mpp: float) -> int:
+    """Return the bits of everything that cannot be recognised at a zoom."""
+    ranges = [item.zoom for item in CLASSES] + [VOID_ZOOM]
+    return sum(
+        bit(channel)
+        for channel, (finest, coarsest) in enumerate(ranges)
+        if not finest / _ZOOM_TOLERANCE <= mpp <= coarsest * _ZOOM_TOLERANCE
+    )
 
 
 def bitsOf(*names: str) -> int:

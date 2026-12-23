@@ -1,17 +1,21 @@
-"""Training tiles whose labels keep overlapping artifacts apart.
+"""Training views whose labels keep overlapping artifacts apart, at any zoom.
 
 Purpose:
-    The inherited compositor draws several artifacts into one tile and then gives
-    every pixel to whichever class ranks highest, so a fold through ice-damaged
-    tissue is taught as "fold, not ice". Here each class keeps its own mask.
+    The inherited compositor draws several artifacts into one tile and gives every
+    pixel to whichever class ranks highest, so a fold through ice-damaged tissue is
+    taught as "fold, not ice". Here each class keeps its own mask.
 
-    Labels are three-valued per class: present, absent, or unknown. Unknown is
-    used where the evidence cannot settle it:
+    Labels are three-valued per class: present, absent, or unknown. Unknown is used
+    where the evidence cannot settle it:
 
+    * for every class that cannot be recognised at the zoom of the view;
     * under an opaque artifact, for everything belonging to the tissue beneath;
-    * for ice-crystal damage, where the density rule and the void rule disagree --
-      no expert has drawn that boundary, so it is not taught as either answer;
-    * for tears and fragmentation, in wide gaps the source tile already had.
+    * for ice, where the density rule and the void rule disagree -- no expert has
+      drawn that boundary, so it is not taught as either answer;
+    * where the source tissue may itself hold an artifact nobody has labelled: gaps
+      that could be tears, dark strips that could be folds, ink. A wide view nearly
+      always contains some, and calling them absent would teach that real folds
+      are normal.
 
     Both masks are packed into ``uint16`` bit fields: seven times smaller than
     fourteen byte masks on the way from a loader process to the GPU.
@@ -19,26 +23,31 @@ Purpose:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
 
 from frozenqc.artifactseg.augment import TileAugmenter
 from frozenqc.artifactseg.cleanpool import CleanTileScreen, measureVacuolation
-from frozenqc.artifactseg.synthetic.base import SyntheticArtifact, tissueMaskOf
-from frozenqc.artifactseg.synthetic.compositor import ArtifactCompositor, CompositionPolicy
-from frozenqc.artifactseg.synthetic.freezing import IceCrystalGenerator
+from frozenqc.artifactseg.synthetic import buildGenerators
+from frozenqc.artifactseg.synthetic.base import tissueMaskOf
+from frozenqc.artifactseg.synthetic.compositor import _APPLICATION_STAGES, CompositionPolicy
+from frozenqc.multilabel.drawn import OverlapFoldGenerator, TracedIceCrystalGenerator
+from frozenqc.multilabel.icemaps import AGREED, DISPUTED
 from frozenqc.multilabel.taxonomy import (
     CHANNEL_NAMES,
     CLASSES,
     ICE_CHANNEL,
     TARGET_COUNT,
     VOID_CHANNEL,
+    VOID_ZOOM,
     bit,
     bitsOf,
+    hiddenBits,
 )
-from frozenqc.multilabel.voids import VoidParameters, measureVoids
+from frozenqc.multilabel.voids import VoidParameters, measureVoids, opticalDensity
+from frozenqc.preprocessing.marker import detectMarker
 
 ALL_BITS = (1 << TARGET_COUNT) - 1
 VOID_BIT = bit(VOID_CHANNEL)
@@ -46,23 +55,25 @@ ICE_BIT = bit(ICE_CHANNEL)
 # Everything that is a statement about the tissue, and so unreadable under an
 # opaque deposit and meaningless where the tissue is gone.
 SECTION_BITS = sum(bit(item.id) for item in CLASSES if item.layer == "section") | VOID_BIT
-GAP_BITS = bitsOf("tear", "fragmentation") | ICE_BIT | VOID_BIT
+GAP_BITS = bitsOf("tear", "fragmentation")
+# What an unlabelled dark patch in the source tissue could be.
+DARK_BITS = bitsOf("fold", "darkSpot", "foreignObject", "bloodPooling", "stainDefect", "markingDye")
+INK_BITS = bitsOf("markingDye", "darkSpot", "foreignObject") | SECTION_BITS
 _HIDING = frozenset(item.name for item in CLASSES if item.hides)
 # These move pixels, so the tissue is measured after them, not before.
-_DEFORMING = frozenset({"compression", "chatter", "fold"})
+_DEFORMING = frozenset({"compression", "chatter"})
 
-
-class TracedIceCrystalGenerator(IceCrystalGenerator):
-    """The inherited ice generator, also reporting the individual voids it drew."""
-
-    def __init__(self, mpp: float) -> None:
-        super().__init__(mpp)
-        self.lastVoids: np.ndarray | None = None
-
-    def _vacuoles(self, *args, **kwargs) -> np.ndarray:  # type: ignore[override]
-        """Draw the voids and keep them."""
-        self.lastVoids = IceCrystalGenerator._vacuoles(*args, **kwargs)
-        return self.lastVoids
+# Doubled tissue is about twice as dense as the section around it.
+_DARK_RATIO = 1.8
+_DARK_SMOOTHING_MICRONS = 12.0
+# Clear gaps inside a section up to this wide are damage; wider ones are glass.
+_GAP_MICRONS = 200.0
+_GAP_OD = 0.06
+_INK_MICRONS = 16.0
+# Dye and stain shifts cover most of whatever they are drawn on. In a wide view that
+# hides everything else, so there they are drawn less often, and folds more.
+_WIDE_MICRONS = 700.0
+_WIDE_WEIGHTS = {"markingDye": 0.4, "stainDefect": 0.5, "fold": 1.5}
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -80,84 +91,123 @@ class MultiLabelTile:
     drawn: tuple[str, ...]
 
 
-class MultiLabelCompositor(ArtifactCompositor):
-    """Draws artifacts into a tile and keeps one mask per class."""
+class MultiLabelCompositor:
+    """Draws artifacts into a view and keeps one mask per class."""
 
     def __init__(
-        self,
-        generators: dict[str, SyntheticArtifact],
-        policy: CompositionPolicy,
-        mpp: float,
-        screen: CleanTileScreen,
-        voids: VoidParameters,
+        self, policy: CompositionPolicy, screen: CleanTileScreen, voids: VoidParameters
     ) -> None:
         """Initialise the compositor.
 
         Args:
-            generators: Generators by class name, for tiles at ``mpp``.
             policy: How many artifacts to draw and how often each class.
-            mpp: Microns per pixel of the tiles.
             screen: Thresholds of the density rule.
             voids: Thresholds of the void rule.
         """
-        super().__init__({**generators, "iceCrystal": TracedIceCrystalGenerator(mpp)}, policy)
-        self._mpp = mpp
+        self._policy = policy
         self._screen = screen
         self._voids = voids
 
-    def composeTile(self, image: np.ndarray, rng: np.random.Generator) -> MultiLabelTile:
-        """Return one labelled tile built from a real one.
+    def compose(
+        self, image: np.ndarray, mpp: float, rng: np.random.Generator, ice: np.ndarray | None = None
+    ) -> MultiLabelTile:
+        """Return one labelled view built from a real one.
 
         Args:
-            image: A real tile. It may carry ice damage of its own, which is
-                measured and labelled.
-            rng: Seeded generator; the same seed rebuilds the same tile.
+            image: A real view. It may carry damage of its own, which is measured
+                and labelled, or marked unknown.
+            mpp: Its microns per pixel.
+            rng: Seeded generator; the same seed rebuilds the same view.
+            ice: Ice labels measured at fine resolution, for views too wide to
+                measure them in. Without them ice is unknown there.
         """
-        chosen = self._choose(rng)
+        hidden = hiddenBits(mpp)
+        generators = {
+            **buildGenerators(mpp),
+            "iceCrystal": TracedIceCrystalGenerator(mpp),
+            "fold": OverlapFoldGenerator(mpp),
+        }
+        chosen = self._choose(rng, hidden, image.shape[0] * mpp)
         first = [name for name in chosen if name in _DEFORMING]
         rest = [name for name in chosen if name not in _DEFORMING]
         result = image
         tissue = tissueMaskOf(image)
         moved: list[tuple[str, np.ndarray]] = []
         for name in first:
-            result, mask = self._draw(name, result, tissue, rng)
+            result, mask = self._draw(generators[name], result, tissue, rng)
             moved.append((name, mask))
         if moved:
             tissue = tissueMaskOf(result)
-        present, unknown = self._measure(result, tissue)
+        present, unknown = self._measure(result, tissue, mpp, ice)
         for name, mask in moved:
             self._mark(name, mask, present, unknown)
         for name in rest:
-            result, mask = self._draw(name, result, tissue, rng)
-            self._mark(name, mask, present, unknown)
+            result, mask = self._draw(generators[name], result, tissue, rng)
+            voids = generators[name].lastVoids if name == "iceCrystal" else None
+            self._mark(name, mask, present, unknown, voids)
+        unknown |= np.uint16(hidden)
         present &= ~unknown
         targets = np.stack([present, unknown], axis=-1)
         return MultiLabelTile(np.ascontiguousarray(result), targets, tuple(first + rest))
 
+    def _choose(self, rng: np.random.Generator, hidden: int, fieldMicrons: float) -> tuple[str, ...]:
+        """Pick the artifacts to draw, in the order light would meet them."""
+        policy = self._policy
+        if rng.random() < policy.cleanFraction:
+            return ()
+        names = [name for name in policy.selectable() if not hidden & bit(CHANNEL_NAMES.index(name))]
+        wide = fieldMicrons > _WIDE_MICRONS
+        weights = np.array(
+            [policy.weights[name] * (_WIDE_WEIGHTS.get(name, 1.0) if wide else 1.0) for name in names]
+        )
+        # A view four times as wide has room for more than a close one.
+        most = policy.maxArtifacts + (1 if wide else 0) + (1 if fieldMicrons > 1500 else 0)
+        count = min(int(rng.integers(max(1, policy.minArtifacts), most + 1)), len(names))
+        picked = {
+            names[i] for i in rng.choice(len(names), count, replace=False, p=weights / weights.sum())
+        }
+        return tuple(name for stage in _APPLICATION_STAGES for name in stage if name in picked)
+
+    @staticmethod
     def _draw(
-        self, name: str, image: np.ndarray, tissue: np.ndarray, rng: np.random.Generator
+        generator, image: np.ndarray, tissue: np.ndarray, rng: np.random.Generator
     ) -> tuple[np.ndarray, np.ndarray]:
         """Run one generator on its own child seed."""
         child = np.random.default_rng(int(rng.integers(0, 2**31 - 1)))
-        drawn, mask, _ = self._generators[name].draw(image, tissue, child)
+        drawn, mask, _ = generator.draw(image, tissue, child)
         return drawn, mask
 
-    def _measure(self, image: np.ndarray, tissue: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """Label the damage the source tile already had."""
-        density = measureVacuolation(tissue, self._mpp, self._screen)
-        measured = measureVoids(image, self._mpp, self._voids)
+    def _measure(
+        self, image: np.ndarray, tissue: np.ndarray, mpp: float, ice: np.ndarray | None
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Label the damage the source tissue already had, or mark it unknown."""
         present = np.zeros(tissue.shape, dtype=np.uint16)
         unknown = np.zeros(tissue.shape, dtype=np.uint16)
-        agreed = density.damaged & measured.field
-        disputed = (density.damaged | density.uncertain | measured.field) & ~agreed
-        present[agreed] |= ICE_BIT
-        unknown[disputed] |= ICE_BIT
-        present[measured.voids] |= VOID_BIT
-        unknown[measured.gaps] |= GAP_BITS
+        if mpp <= VOID_ZOOM[1] * 1.3:
+            density = measureVacuolation(tissue, mpp, self._screen)
+            measured = measureVoids(image, mpp, self._voids)
+            agreed = density.damaged & measured.field
+            disputed = (density.damaged | density.uncertain | measured.field) & ~agreed
+            present[measured.voids] |= VOID_BIT
+            unknown[measured.gaps] |= GAP_BITS | ICE_BIT | VOID_BIT
+            present[agreed] |= ICE_BIT
+            unknown[disputed] |= ICE_BIT
+        elif ice is not None:
+            present[ice == AGREED] |= ICE_BIT
+            unknown[ice == DISPUTED] |= ICE_BIT
+        else:
+            unknown |= ICE_BIT
+        suspicion = suspectBits(image, tissue, mpp)
+        unknown |= suspicion
         return present, unknown
 
+    @staticmethod
     def _mark(
-        self, name: str, mask: np.ndarray, present: np.ndarray, unknown: np.ndarray
+        name: str,
+        mask: np.ndarray,
+        present: np.ndarray,
+        unknown: np.ndarray,
+        voids: np.ndarray | None = None,
     ) -> None:
         """Record one drawn artifact and what it does to the labels beneath it."""
         if not mask.any():
@@ -174,7 +224,6 @@ class MultiLabelCompositor(ArtifactCompositor):
         elif name == "outOfFocus":
             unknown[mask] |= VOID_BIT
         elif name == "iceCrystal":
-            voids = self._generators[name].lastVoids  # type: ignore[attr-defined]
             unknown[mask] &= ~np.uint16(ICE_BIT)
             if voids is not None:
                 present[voids] |= VOID_BIT
@@ -183,27 +232,58 @@ class MultiLabelCompositor(ArtifactCompositor):
         unknown[mask] &= ~np.uint16(own)
 
 
+def suspectBits(image: np.ndarray, tissue: np.ndarray, mpp: float) -> np.ndarray:
+    """Return, per pixel, the classes the untouched source tissue might already show.
+
+    Judged against the view itself: much darker than its own tissue, clear inside
+    its own section, or coloured like ink.
+    """
+    result = np.zeros(tissue.shape, dtype=np.uint16)
+    density = opticalDensity(image)
+    smooth = cv2.GaussianBlur(density, (0, 0), max(0.6, _DARK_SMOOTHING_MICRONS / mpp))
+    inTissue = smooth[tissue]
+    if inTissue.size > 100:
+        usual = float(np.median(inTissue))
+        result[smooth > max(_DARK_RATIO * usual, 0.35)] |= DARK_BITS
+    ink = detectMarker(image, 0.30, 0.20, 0.90)
+    # A dark nucleus is as black as ink. Ink is wider than one.
+    core = int(max(2, round(_INK_MICRONS / mpp)))
+    ink = cv2.morphologyEx(ink.astype(np.uint8), cv2.MORPH_OPEN, np.ones((core, core), np.uint8)) > 0
+    if ink.any():
+        reach = int(max(3, round(20.0 / mpp))) | 1
+        near = cv2.dilate(ink.astype(np.uint8), np.ones((reach, reach), np.uint8)) > 0
+        result[near] |= np.uint16(INK_BITS)
+    if mpp > VOID_ZOOM[1] * 1.3:
+        side = int(max(3, round(_GAP_MICRONS / mpp))) | 1
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (side, side))
+        section = cv2.morphologyEx(tissue.astype(np.uint8), cv2.MORPH_CLOSE, kernel) > 0
+        clear = cv2.GaussianBlur(density, (0, 0), max(0.6, 6.0 / mpp)) < _GAP_OD
+        result[section & clear] |= GAP_BITS
+    return result
+
+
 class MultiLabelAugmenter(TileAugmenter):
-    """The inherited augmentation, applied to packed masks."""
+    """The inherited augmentation, applied to packed masks.
+
+    Scaling is left to the choice of zoom, which reads real pixels at the new scale
+    and tells the network about it.
+    """
+
+    def __init__(self, policy) -> None:
+        super().__init__(replace(policy, scaleJitter=0.0))
 
     def _affine(
         self, image: np.ndarray, labels: np.ndarray, rng: np.random.Generator
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Rotate and scale; pixels from outside the tile become unknown."""
-        policy = self._policy
+        """Rotate; pixels from outside the view become unknown."""
         height, width = image.shape[:2]
-        angle = float(rng.uniform(-policy.rotationDegrees, policy.rotationDegrees))
-        scale = 1.0 + float(rng.uniform(-policy.scaleJitter, policy.scaleJitter))
-        matrix = cv2.getRotationMatrix2D((width / 2.0, height / 2.0), angle, scale)
+        limit = self._policy.rotationDegrees
+        matrix = cv2.getRotationMatrix2D((width / 2.0, height / 2.0), float(rng.uniform(-limit, limit)), 1.0)
         warped = cv2.warpAffine(
             image, matrix, (width, height), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101
         )
         targets = cv2.warpAffine(
-            labels,
-            matrix,
-            (width, height),
-            flags=cv2.INTER_NEAREST,
-            borderMode=cv2.BORDER_CONSTANT,
-            borderValue=(0, ALL_BITS),
+            labels, matrix, (width, height), flags=cv2.INTER_NEAREST,
+            borderMode=cv2.BORDER_CONSTANT, borderValue=(0, ALL_BITS),
         )
         return warped, targets

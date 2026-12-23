@@ -19,8 +19,9 @@ import hashlib
 import json
 import random
 import urllib.request
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
+from datetime import datetime, time
 from pathlib import Path
 
 from frozenqc.core.constants import TEXT_ENCODING
@@ -168,17 +169,68 @@ def readManifest(table: Path) -> list[RemoteSlide]:
         ]
 
 
-def download(slide: RemoteSlide, root: Path, timeout: float = 120.0) -> Path:
+@dataclass(frozen=True, slots=True)
+class DailyWindow:
+    """Hours of the day in which downloading is allowed, in local time.
+
+    A window such as 22:00-06:00 runs over midnight.
+    """
+
+    start: time
+    end: time
+
+    @classmethod
+    def parse(cls, text: str) -> DailyWindow:
+        """Read ``HH:MM-HH:MM``.
+
+        Raises:
+            DatasetError: If the text has another form.
+        """
+        try:
+            start, end = (datetime.strptime(part.strip(), "%H:%M").time() for part in text.split("-"))
+        except ValueError as error:
+            raise DatasetError(f"A window looks like 04:00-09:00, not {text!r}.") from error
+        return cls(start, end)
+
+    def isOpen(self, now: datetime | None = None) -> bool:
+        """Return whether downloading is allowed at this moment."""
+        clock = (now or datetime.now()).time()
+        if self.start <= self.end:
+            return self.start <= clock < self.end
+        return clock >= self.start or clock < self.end
+
+
+def isComplete(slide: RemoteSlide, root: Path) -> bool:
+    """Return whether a slide has been downloaded in full."""
+    target = root / slide.project / slide.fileName
+    return target.is_file() and target.stat().st_size == slide.sizeBytes
+
+
+def download(
+    slide: RemoteSlide, root: Path, timeout: float = 120.0, allowed: Callable[[], bool] = lambda: True
+) -> Path | None:
     """Download one slide to ``<root>/<project>/<file>`` and verify its checksum.
 
     A finished file is not fetched again and a partial one is continued.
+
+    Args:
+        slide: What to download.
+        root: Where to put it.
+        timeout: Seconds without data before giving up.
+        allowed: Asked again and again; once it says no, the download pauses and
+            keeps what it has.
+
+    Returns:
+        The file, or ``None`` if the download was paused.
 
     Raises:
         DatasetError: If the checksum does not match.
     """
     target = root / slide.project / slide.fileName
-    if target.is_file() and target.stat().st_size == slide.sizeBytes:
+    if isComplete(slide, root):
         return target
+    if not allowed():
+        return None
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_suffix(target.suffix + ".part")
     have = partial.stat().st_size if partial.is_file() else 0
@@ -192,6 +244,8 @@ def download(slide: RemoteSlide, root: Path, timeout: float = 120.0) -> Path:
             with partial.open(mode) as stream:
                 while block := response.read(_CHUNK):
                     stream.write(block)
+                    if not allowed():
+                        return None
     digest = hashlib.md5(usedforsecurity=False)
     with partial.open("rb") as stream:
         while block := stream.read(_CHUNK):

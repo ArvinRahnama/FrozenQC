@@ -106,10 +106,29 @@ multilabel:
   pretrained: true
   initFrom: ''
   voidHead: true
-  voidCoupling: true
+  zoomConditioning: true
   dropout: 0.1
   tileSize: 512
   mpp: 0.5
+  trainZooms:
+  - 0.25
+  - 0.5
+  - 1.0
+  - 2.0
+  - 4.0
+  - 8.0
+  zoomShares:
+  - 0.1
+  - 0.3
+  - 0.15
+  - 0.2
+  - 0.15
+  - 0.1
+  zooms:
+  - 0.5
+  - 2.0
+  - 8.0
+  fusionCanvases: 60
   voids:
     clearOd: 0.1
     minMicrons: 5.0
@@ -119,8 +138,8 @@ multilabel:
     fieldDensity: 0.1
     footprintMicrons: 30.0
   tilesPerSlide: 40
-  tilesPerEpoch: 4000
-  validationTiles: 600
+  tilesPerEpoch: 5000
+  validationTiles: 800
   epochs: 30
   batchSize: 8
   numWorkers: 6

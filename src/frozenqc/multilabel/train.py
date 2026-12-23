@@ -15,20 +15,25 @@ import numpy as np
 import torch
 
 from frozenqc.artifactseg.cleanpool import CleanTileScreen
-from frozenqc.artifactseg.dataset import SlideAccess, SlidePixelCache, TileSpec, cleanTileSpecs
+from frozenqc.artifactseg.dataset import SlideAccess, TileSpec, cleanTileSpecs
 from frozenqc.artifactseg.factory import buildAugmenter, buildCleanPoolStore, screenOf
-from frozenqc.artifactseg.synthetic import (
-    DEFAULT_CLASS_WEIGHTS,
-    CompositionPolicy,
-    buildGenerators,
-)
+from frozenqc.artifactseg.synthetic import DEFAULT_CLASS_WEIGHTS, CompositionPolicy
 from frozenqc.artifactseg.training import initialiseWorker, standardise
 from frozenqc.config.models import AppConfig
 from frozenqc.core.constants import TEXT_ENCODING
-from frozenqc.core.exceptions import DataIntegrityError
+from frozenqc.core.exceptions import ConfigurationError, DataIntegrityError
 from frozenqc.data.slides import indexSlides
 from frozenqc.data.splits import CohortSplit, loadSplit
-from frozenqc.multilabel.dataset import EpochSampler, MultiLabelTiles, collate
+from frozenqc.multilabel.dataset import EpochSampler, MultiLabelViews, ZoomPlan, collate
+from frozenqc.multilabel.fusion import (
+    CANVAS_MPP,
+    WideCanvases,
+    canvasEvidence,
+    crossValidate,
+    fitFusion,
+    zoomKey,
+)
+from frozenqc.multilabel.icemaps import IceMapStore
 from frozenqc.multilabel.losses import MultiLabelLoss, positiveWeightsFrom, unpack
 from frozenqc.multilabel.metrics import (
     ChannelMetrics,
@@ -40,8 +45,9 @@ from frozenqc.multilabel.metrics import (
     patientInterval,
 )
 from frozenqc.multilabel.model import FrozenQcNet
-from frozenqc.multilabel.targets import MultiLabelAugmenter, MultiLabelCompositor
+from frozenqc.multilabel.targets import _WIDE_WEIGHTS, MultiLabelAugmenter, MultiLabelCompositor
 from frozenqc.multilabel.taxonomy import CHANNEL_COUNT, CHANNEL_NAMES
+from frozenqc.multilabel.views import ViewReader
 from frozenqc.training.amp import buildAmp
 from frozenqc.utils.environment import captureGitCommit
 from frozenqc.utils.hashing import hashMapping
@@ -57,6 +63,8 @@ TARGET_NAMES = (*CHANNEL_NAMES, "iceVoid")
 _FREQUENCY_EPOCH = 1_000_000
 _FREQUENCY_BATCHES = 24
 _WARMUP_SHARE = 0.05
+# Enlarged views would need slides scanned at 40x, which most are not.
+_CLOSEST_VALIDATION = CANVAS_MPP
 
 
 def buildNetwork(config: AppConfig) -> FrozenQcNet:
@@ -65,10 +73,9 @@ def buildNetwork(config: AppConfig) -> FrozenQcNet:
     network = FrozenQcNet(
         settings.encoder,
         settings.decoder,
-        settings.mpp,
         settings.pretrained and not settings.initFrom,
         settings.voidHead,
-        settings.voidCoupling,
+        settings.zoomConditioning,
         settings.dropout,
     )
     if settings.initFrom:
@@ -80,7 +87,6 @@ def buildNetwork(config: AppConfig) -> FrozenQcNet:
 def buildCompositor(config: AppConfig) -> MultiLabelCompositor:
     """Return the training-tile compositor."""
     inherited = config.artifactSeg
-    settings = config.multilabel
     screen: CleanTileScreen = screenOf(inherited)
     policy = CompositionPolicy(
         weights=dict(DEFAULT_CLASS_WEIGHTS),
@@ -88,9 +94,17 @@ def buildCompositor(config: AppConfig) -> MultiLabelCompositor:
         maxArtifacts=inherited.syntheticMaxArtifacts,
         cleanFraction=inherited.syntheticCleanFraction,
     )
-    return MultiLabelCompositor(
-        buildGenerators(settings.mpp), policy, settings.mpp, screen, settings.voids
-    )
+    return MultiLabelCompositor(policy, screen, config.multilabel.voids)
+
+
+def buildIceMaps(config: AppConfig) -> IceMapStore:
+    """Return the store of ice labels for wide views."""
+    return IceMapStore(config.paths.cacheDir, screenOf(config.artifactSeg), config.multilabel.voids)
+
+
+def validationZooms(config: AppConfig) -> tuple[float, ...]:
+    """Return the zooms validation views are fixed at."""
+    return tuple(zoom for zoom in config.multilabel.trainZooms if zoom >= _CLOSEST_VALIDATION)
 
 
 def armSpecs(
@@ -145,58 +159,118 @@ def spreadOverPatients(specs: tuple[TileSpec, ...], count: int, seed: int) -> tu
     return tuple(sorted(chosen, key=lambda spec: (spec.slideId, spec.y, spec.x)))
 
 
-def buildTiles(config: AppConfig, split: CohortSplit, arm: str, augment: bool) -> MultiLabelTiles:
-    """Return the tile dataset of one arm."""
+def buildViews(config: AppConfig, split: CohortSplit, arm: str, training: bool) -> MultiLabelViews:
+    """Return the views of one arm: fresh ones for training, fixed ones otherwise."""
     settings = config.multilabel
     specs, access = armSpecs(config, split, arm)
-    if not augment:
+    if not training:
         specs = spreadOverPatients(specs, settings.validationTiles, settings.seed)
-    return MultiLabelTiles(
+        # Taken patient by patient, so that every zoom sees every patient.
+        specs = tuple(sorted(specs, key=lambda spec: (spec.patientId, spec.y, spec.x, spec.slideId)))
+    return MultiLabelViews(
         specs,
-        SlidePixelCache(OpenSlideReader(), access),
+        ViewReader(OpenSlideReader(), access),
         buildCompositor(config),
+        buildIceMaps(config),
         settings.tileSize,
-        settings.mpp,
-        # Held-out tiles get their own stream, so no composite is shared with training.
-        settings.seed if augment else settings.seed + 1,
-        MultiLabelAugmenter(buildAugmenter(config.artifactSeg).policy) if augment else None,
+        # Held-out views get their own stream, so no composite is shared with training.
+        settings.seed if training else settings.seed + 1,
+        ZoomPlan(settings.trainZooms, settings.zoomShares) if training else None,
+        () if training else validationZooms(config),
+        MultiLabelAugmenter(buildAugmenter(config.artifactSeg).policy) if training else None,
     )
 
 
-def buildLoader(tiles: MultiLabelTiles, batchSize: int, workers: int, sampler: Any = None) -> Any:
-    """Return a loader over the tiles."""
+def buildLoader(tiles: Any, batchSize: int, workers: int, sampler: Any = None, joined: Any = collate) -> Any:
+    """Return a loader over views or canvases."""
     return torch.utils.data.DataLoader(
         tiles,
         batch_size=batchSize,
         sampler=sampler,
         num_workers=workers,
-        collate_fn=collate,
+        collate_fn=joined,
         worker_init_fn=initialiseWorker if workers else None,
-        pin_memory=torch.cuda.is_available(),
+        pin_memory=torch.cuda.is_available() and joined is collate,
         persistent_workers=workers > 0 and sampler is not None,
-        prefetch_factor=4 if workers else None,
+        prefetch_factor=(4 if joined is collate else 1) if workers else None,
         drop_last=sampler is not None,
     )
 
 
 def loadFixedBatches(config: AppConfig, split: CohortSplit, arm: str) -> list[Any]:
-    """Build an arm's fixed tiles once and keep them in memory."""
+    """Build an arm's fixed views once and keep them in memory."""
     settings = config.multilabel
-    loader = buildLoader(buildTiles(config, split, arm, False), settings.batchSize, settings.numWorkers)
-    return list(loader)
+    return list(buildLoader(buildViews(config, split, arm, False), settings.batchSize, settings.numWorkers))
 
 
 @torch.no_grad()
-def evaluateBatches(network: Any, batches: list[Any], device: str, amp: Any) -> HistogramAccumulator:
-    """Score a network on prepared batches."""
+def evaluateBatches(
+    network: Any, batches: list[Any], device: str, amp: Any
+) -> dict[float, HistogramAccumulator]:
+    """Score a network on prepared batches, separately for every zoom."""
     network.eval()
-    accumulator = HistogramAccumulator(TARGET_NAMES)
-    for images, targets, patients in batches:
+    results: dict[float, HistogramAccumulator] = {}
+    for images, targets, zooms, patients in batches:
         with amp.autocast():
-            logits = network(standardise(images, device))
+            logits = network(standardise(images, device), zooms.to(device))
         present, known = unpack(targets.to(device, non_blocking=True))
-        accumulator.update(torch.sigmoid(logits.float()), present, known, patients)
-    return accumulator
+        probabilities = torch.sigmoid(logits.float())
+        for zoom in zooms.unique().tolist():
+            rows = torch.nonzero(zooms == zoom)[:, 0].tolist()
+            accumulator = results.setdefault(round(zoom, 4), HistogramAccumulator(TARGET_NAMES))
+            accumulator.update(
+                probabilities[rows], present[rows], known[rows], [patients[row] for row in rows]
+            )
+    return dict(sorted(results.items()))
+
+
+def _one(batch: list[Any]) -> Any:
+    """Hand a canvas over as it is."""
+    return batch[0]
+
+
+def learnFusion(network: Any, config: AppConfig, split: CohortSplit, device: str) -> dict[str, Any]:
+    """Learn how to combine the zooms on validation canvases, and measure what it brings.
+
+    Returns:
+        ``fusions`` by combination of zooms, and ``scores`` comparing every single zoom
+        with the combination, each patient scored by weights learned without them.
+    """
+    settings = config.multilabel
+    specs, access = armSpecs(config, split, "validation")
+    canvases = WideCanvases(
+        spreadOverPatients(specs, settings.fusionCanvases, settings.seed + 2),
+        ViewReader(OpenSlideReader(), access, maxOpen=4),
+        buildCompositor(config),
+        config.paths.cacheDir,
+        settings.seed + 2,
+        {"voids": dataclasses.asdict(settings.voids), "screen": dataclasses.asdict(screenOf(config.artifactSeg)), "drawing": 1},
+    )
+    network.eval()
+
+    def predict(images: torch.Tensor, zoom: float) -> torch.Tensor:
+        with torch.autocast(device, enabled=device == "cuda"):
+            return network(standardise(images, device), torch.full((len(images),), zoom, device=device)).float()
+
+    evidence = []
+    for image, targets, patient in buildLoader(canvases, 1, min(4, settings.numWorkers), joined=_one):
+        answers = canvasEvidence(
+            predict, image, targets, settings.zooms, settings.tileSize, settings.batchSizeInference, device
+        )
+        evidence.append((*answers, patient))
+    zooms = settings.zooms
+    # The whole range, the ranges left for coarser scans, and the closest view alone.
+    ranges = [tuple(range(first, len(zooms))) for first in range(len(zooms))] + [(0,)]
+    fusions = {}
+    for rows in dict.fromkeys(ranges):
+        chosen = [zooms[row] for row in rows]
+        fusions[zoomKey(chosen)] = fitFusion(evidence, chosen, rows).toRecord()
+    scores = {}
+    for rows in dict.fromkeys([(row,) for row in range(len(zooms))] + [tuple(range(len(zooms)))]):
+        chosen = [zooms[row] for row in rows]
+        accumulator, thresholds = crossValidate(evidence, chosen, rows, TARGET_NAMES)
+        scores[zoomKey(chosen)] = metricRecord(accumulator, thresholds)
+    return {"fusions": fusions, "scores": scores, "canvases": len(evidence)}
 
 
 def runIdentifier(config: AppConfig, split: CohortSplit) -> str:
@@ -204,7 +278,8 @@ def runIdentifier(config: AppConfig, split: CohortSplit) -> str:
     settings = dataclasses.asdict(config.multilabel)
     for name in (
         "numWorkers", "overlap", "outputMpp", "batchSizeInference", "readWorkers",
-        "minRegionMicrons2", "marginMicrons", "reviewEntropy", "writeProbabilities",
+        "minRegionMicrons2", "marginMicrons", "reviewEntropy", "writeProbabilities", "zooms",
+        "fusionCanvases",
     ):
         settings.pop(name)
     digest = hashMapping(
@@ -219,10 +294,11 @@ def runIdentifier(config: AppConfig, split: CohortSplit) -> str:
                 dict(sorted(DEFAULT_CLASS_WEIGHTS.items())),
             ],
             "split": split.fingerprint,
+            "wideWeights": _WIDE_WEIGHTS,
         }
     )
     head = "void" if config.multilabel.voidHead else "plain"
-    head += "Coupled" if config.multilabel.voidCoupling else ""
+    head += "Zoom" if config.multilabel.zoomConditioning else ""
     return f"{settings['decoder']}-{settings['encoder']}-{head}_{digest[:10]}"
 
 
@@ -245,14 +321,14 @@ def train(config: AppConfig, resume: bool = False) -> Path:
     # Read now, not at the end: a commit made during a long run is not the code that ran.
     commit = captureGitCommit()
 
-    tiles = buildTiles(config, split, "train", True)
+    tiles = buildViews(config, split, "train", True)
     sampler = EpochSampler(tiles.specs, settings.tilesPerEpoch, settings.seed)
     loader = buildLoader(tiles, settings.batchSize, settings.numWorkers, sampler)
     validation = loadFixedBatches(config, split, "validation")
     _logger.info(
-        "%s: %d training tiles from %d patients, %d validation tiles (%.0f s to prepare).",
+        "%s: %d training positions from %d patients, %d validation views (%.0f s to prepare).",
         identifier, len(tiles), len({s.patientId for s in tiles.specs}),
-        sum(len(batch[2]) for batch in validation), time.time() - started,
+        sum(len(batch[3]) for batch in validation), time.time() - started,
     )
 
     network = buildNetwork(config).to(device)
@@ -286,10 +362,10 @@ def train(config: AppConfig, resume: bool = False) -> Path:
         sampler.epoch = epoch
         network.train()
         total = torch.zeros((), device=device)
-        for images, targets, _ in loader:
+        for images, targets, zooms, _ in loader:
             present, known = unpack(targets.to(device, non_blocking=True))
             with amp.autocast():
-                logits = network(standardise(images, device))
+                logits = network(standardise(images, device), zooms.to(device))
             value = loss(logits, present, known)
             amp.backward(value)
             amp.optimizerStep(
@@ -299,23 +375,27 @@ def train(config: AppConfig, resume: bool = False) -> Path:
             scheduler.step()
             total += value.detach()
         trained = time.time() - tick
-        accumulator = evaluateBatches(network, validation, device, amp)
-        scores = channelMetrics(accumulator, bestThresholds(accumulator.total()))
-        score = macro(scores, "averagePrecision", CHANNEL_COUNT)
+        byZoom = {
+            zoom: channelMetrics(item, bestThresholds(item.total()))
+            for zoom, item in evaluateBatches(network, validation, device, amp).items()
+        }
+        precision = {zoom: macro(s, "averagePrecision", CHANNEL_COUNT) for zoom, s in byZoom.items()}
+        score = float(np.mean(list(precision.values())))
         if score > best:
             best, bestEpoch = score, epoch
         history.append(
             {
                 "epoch": epoch, "loss": float(total) / len(loader), "macroAp": score,
-                "macroDice": macro(scores, "dice", CHANNEL_COUNT),
-                "ap": {item.name: item.averagePrecision for item in scores},
+                "apByZoom": precision,
+                "ap": {zoom: {i.name: i.averagePrecision for i in s} for zoom, s in byZoom.items()},
                 "seconds": time.time() - tick,
             }
         )
         _logger.info(
-            "Epoch %d/%d: loss %.3f, validation AP %.3f, Dice %.3f, ice AP %.3f (%.0f s, %.1f tiles/s).",
-            epoch + 1, settings.epochs, history[-1]["loss"], score, history[-1]["macroDice"],
-            history[-1]["ap"]["iceCrystal"], history[-1]["seconds"], len(sampler) / trained,
+            "Epoch %d/%d: loss %.3f, validation AP %.3f (%s) (%.0f s, %.1f views/s).",
+            epoch + 1, settings.epochs, history[-1]["loss"], score,
+            ", ".join(f"{zoom:g} um: {value:.3f}" for zoom, value in precision.items()),
+            history[-1]["seconds"], len(sampler) / trained,
         )
         state = {
             "model": network.state_dict(), "optimizer": optimizer.state_dict(),
@@ -332,8 +412,18 @@ def train(config: AppConfig, resume: bool = False) -> Path:
     network.load_state_dict(
         torch.load(directory / "best.pt", map_location="cpu", weights_only=True)["model"]
     )
-    accumulator = evaluateBatches(network, validation, device, amp)
-    thresholds = bestThresholds(accumulator.total())
+    final = evaluateBatches(network, validation, device, amp)
+    del validation, loader
+    single = {
+        zoom: {
+            "thresholds": bestThresholds(item.total()).tolist(),
+            "temperatures": fitTemperatures(item.total()).tolist(),
+        }
+        for zoom, item in final.items()
+    }
+    trainingMinutes = (time.time() - started) / 60
+    _logger.info("Learning to combine the zooms %s.", zoomKey(settings.zooms))
+    fusion = learnFusion(network, config, split, device)
     record = {
         "identifier": identifier,
         "createdAt": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -341,20 +431,25 @@ def train(config: AppConfig, resume: bool = False) -> Path:
         "splitFingerprint": split.fingerprint,
         "settings": dataclasses.asdict(settings),
         "channels": list(TARGET_NAMES),
-        "thresholds": thresholds.tolist(),
-        "temperatures": fitTemperatures(accumulator.total()).tolist(),
+        "singleZoom": single,
+        "fusions": fusion["fusions"],
         "bestEpoch": bestEpoch,
         "parameters": sum(p.numel() for p in network.parameters()),
-        "trainingMinutes": (time.time() - started) / 60,
+        "trainingMinutes": trainingMinutes,
         "peakGpuGb": torch.cuda.max_memory_allocated() / 1e9 if device == "cuda" else 0.0,
         "environment": {
             "python": platform.python_version(), "torch": torch.__version__,
             "numpy": np.__version__,
             "gpu": torch.cuda.get_device_name(0) if device == "cuda" else "none",
         },
-        "validation": metricRecord(accumulator, thresholds),
-        "validationNote": "Drawn artifacts on real tissue. Thresholds and temperatures were chosen on "
-        "these tiles, so these scores are optimistic, and they do not measure accuracy on real artifacts.",
+        "validationByZoom": {
+            zoom: metricRecord(item, np.array(single[zoom]["thresholds"])) for zoom, item in final.items()
+        },
+        "fusionScores": fusion["scores"],
+        "fusionCanvases": fusion["canvases"],
+        "validationNote": "Drawn artifacts on real tissue: not a measure of accuracy on real artifacts. "
+        "Scores by zoom use thresholds chosen on the same views and are optimistic. Fusion scores "
+        "use weights and thresholds learned without the patient being scored.",
         "history": history,
     }
     (directory / "model.json").write_text(json.dumps(record, indent=1), encoding=TEXT_ENCODING)
@@ -378,12 +473,21 @@ def metricRecord(accumulator: HistogramAccumulator, thresholds: np.ndarray) -> d
 
 
 def loadModel(directory: Path, device: str) -> tuple[FrozenQcNet, dict[str, Any]]:
-    """Load a trained model with its thresholds and temperatures."""
+    """Load a trained model and its record.
+
+    Raises:
+        ConfigurationError: If it was trained before the network knew about zoom.
+    """
     record = json.loads((directory / "model.json").read_text(encoding=TEXT_ENCODING))
+    if "fusions" not in record:
+        raise ConfigurationError(
+            f"{directory.name} is an early pilot that saw one zoom only. It needs commit "
+            f"{record.get('gitCommit', 'unknown')[:12]} to run."
+        )
     settings = record["settings"]
     network = FrozenQcNet(
-        settings["encoder"], settings["decoder"], settings["mpp"], False,
-        settings["voidHead"], settings["voidCoupling"], settings["dropout"],
+        settings["encoder"], settings["decoder"], False, settings["voidHead"],
+        settings["zoomConditioning"], settings["dropout"],
     )
     state = torch.load(directory / "best.pt", map_location="cpu", weights_only=True)
     network.load_state_dict(state["model"])
@@ -396,7 +500,7 @@ def _measurePositiveWeights(
     """Estimate class frequencies on tiles set aside for it."""
     sampler.epoch = _FREQUENCY_EPOCH
     present = known = torch.zeros(len(TARGET_NAMES), dtype=torch.int64, device=device)
-    for index, (_, targets, _) in enumerate(loader):
+    for index, (_, targets, _, _) in enumerate(loader):
         isPresent, isKnown = unpack(targets.to(device))
         present = present + (isPresent & isKnown).sum((0, 2, 3))
         known = known + isKnown.sum((0, 2, 3))

@@ -7,45 +7,47 @@
 #            optics  = a property of the image
 # hides      true when the artifact is opaque: what lies beneath cannot be read, so
 #            section classes under it are ignored rather than called absent
+# zoom       finest and coarsest view, in um per pixel, in which the artifact can be recognised;
+#            outside it the class is unknown, neither present nor absent
 # labels     where training labels come from today. "synthetic" means drawn into real tissue;
 #            "measured" means an image rule. No class has expert labels yet.
 classes:
-  - {id: 0, name: fold, label: Tissue fold, family: sectioning, encoding: object, layer: section, hides: false,
+  - {id: 0, name: fold, label: Tissue fold, family: sectioning, encoding: object, layer: section, hides: false, zoom: [0.25, 8.0],
      scale: "50-2000 um", definition: "Tissue doubled over itself, giving a denser band whose structure continues on neither side.",
      confounders: [dense cellular tumour, vessel wall], labels: [synthetic]}
-  - {id: 1, name: darkSpot, label: Dark spot or stain blob, family: contamination, encoding: object, layer: above, hides: true,
+  - {id: 1, name: darkSpot, label: Dark spot or stain blob, family: contamination, encoding: object, layer: above, hides: true, zoom: [0.25, 4.0],
      scale: "10-500 um", definition: "Opaque dark deposit such as stain precipitate or burnt material.",
      confounders: [pigment, necrotic debris], labels: [synthetic]}
-  - {id: 2, name: foreignObject, label: Foreign object or debris, family: contamination, encoding: object, layer: above, hides: true,
+  - {id: 2, name: foreignObject, label: Foreign object or debris, family: contamination, encoding: object, layer: above, hides: true, zoom: [0.25, 4.0],
      scale: "5-2000 um", definition: "Hair, fibre, dust or detached material lying on the section.",
      confounders: [collagen fibre], labels: [synthetic]}
-  - {id: 3, name: bubbleEdge, label: Air bubble edge, family: mounting, encoding: object, layer: above, hides: false,
+  - {id: 3, name: bubbleEdge, label: Air bubble edge, family: mounting, encoding: object, layer: above, hides: false, zoom: [0.25, 8.0],
      scale: "50-5000 um", definition: "Refractile rim of air trapped under the coverslip.",
      confounders: [vascular lumen, coverslip edge], labels: [synthetic]}
-  - {id: 4, name: outOfFocus, label: Out of focus, family: scanning, encoding: field, layer: optics, hides: false,
+  - {id: 4, name: outOfFocus, label: Out of focus, family: scanning, encoding: field, layer: optics, hides: false, zoom: [0.25, 2.0],
      scale: "100-10000 um", definition: "Loss of fine detail because the plane of focus missed the tissue.",
      confounders: [pale oedematous tissue], labels: [synthetic]}
-  - {id: 5, name: iceCrystal, label: Ice-crystal damage, family: freezing, encoding: field, layer: section, hides: false,
+  - {id: 5, name: iceCrystal, label: Ice-crystal damage, family: freezing, encoding: field, layer: section, hides: false, zoom: [0.25, 4.0],
      scale: "voids 5-70 um in fields of 50-10000 um", definition: "Territory in which growing ice pushed tissue aside, leaving frequent clear, sharply rimmed voids with compressed walls.",
      confounders: [adipocytes, vascular lumens, microcystic change, oedema, hypocellular tissue, shredded tissue], labels: [measured, synthetic]}
-  - {id: 6, name: tear, label: Tear or tissue loss, family: sectioning, encoding: object, layer: section, hides: false,
+  - {id: 6, name: tear, label: Tear or tissue loss, family: sectioning, encoding: object, layer: section, hides: false, zoom: [0.25, 8.0],
      scale: "25-3000 um", definition: "One coherent gap where the section parted or was lost.",
      confounders: [natural tissue boundary, large vessel lumen], labels: [synthetic]}
-  - {id: 7, name: markingDye, label: Marking dye or ink, family: contamination, encoding: object, layer: section, hides: true,
+  - {id: 7, name: markingDye, label: Marking dye or ink, family: contamination, encoding: object, layer: section, hides: true, zoom: [0.25, 8.0],
      scale: "20-10000 um", definition: "Dye or ink applied to the specimen or the glass.",
      confounders: [saturated haematoxylin], labels: [synthetic]}
-  - {id: 8, name: fragmentation, label: Tissue fragmentation, family: sectioning, encoding: field, layer: section, hides: false,
+  - {id: 8, name: fragmentation, label: Tissue fragmentation, family: sectioning, encoding: field, layer: section, hides: false, zoom: [0.25, 4.0],
      scale: "100-5000 um", definition: "Territory in which the section has separated into pieces.",
      confounders: [ice-crystal damage, discohesive tumour], labels: [synthetic]}
-  - {id: 9, name: chatter, label: Chatter or knife marks, family: sectioning, encoding: field, layer: section, hides: false,
+  - {id: 9, name: chatter, label: Chatter or knife marks, family: sectioning, encoding: field, layer: section, hides: false, zoom: [0.25, 4.0],
      scale: "period 10-100 um", definition: "Periodic bands of thickness from blade vibration, or straight scores from a nicked blade.",
      confounders: [aligned fibre tracts], labels: [synthetic]}
-  - {id: 10, name: compression, label: Compression, family: sectioning, encoding: field, layer: section, hides: false,
+  - {id: 10, name: compression, label: Compression, family: sectioning, encoding: field, layer: section, hides: false, zoom: [0.25, 1.0],
      scale: "100-5000 um", definition: "Tissue shortened along the cutting direction, with flattened nuclei.",
      confounders: [spindle-cell morphology], labels: [synthetic]}
-  - {id: 11, name: bloodPooling, label: Pooled blood, family: contamination, encoding: object, layer: section, hides: false,
+  - {id: 11, name: bloodPooling, label: Pooled blood, family: contamination, encoding: object, layer: section, hides: false, zoom: [0.25, 8.0],
      scale: "20-3000 um", definition: "Erythrocytes outside vessels covering the tissue. May be true haemorrhage; reported as a finding, not judged as a preparation fault.",
      confounders: [vessel content, haemorrhage], labels: [synthetic]}
-  - {id: 12, name: stainDefect, label: Staining defect, family: staining, encoding: field, layer: section, hides: false,
+  - {id: 12, name: stainDefect, label: Staining defect, family: staining, encoding: field, layer: section, hides: false, zoom: [0.25, 8.0],
      scale: "100-10000 um", definition: "Regional over- or under-staining out of step with the rest of the section.",
      confounders: [pale tissue, natural variation in cellularity], labels: [synthetic]}

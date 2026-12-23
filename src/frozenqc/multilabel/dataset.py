@@ -1,45 +1,80 @@
-"""Tiles for the multi-label model, read from slides on demand."""
+"""Views for the multi-label model, read from slides on demand at any zoom."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import numpy as np
 
-from frozenqc.artifactseg.dataset import SlidePixelCache, TileSpec
+from frozenqc.artifactseg.dataset import TileSpec
+from frozenqc.multilabel.icemaps import IceMapStore
 from frozenqc.multilabel.targets import MultiLabelAugmenter, MultiLabelCompositor
+from frozenqc.multilabel.taxonomy import VOID_ZOOM
+from frozenqc.multilabel.views import MAX_ENLARGEMENT, ViewReader
+
+# Half an octave either way, so the network meets every zoom and not six of them.
+_ZOOM_JITTER = 0.45
+# How far a view may slide off the mined tile, as a share of its own width.
+_POSITION_JITTER = 0.35
+# Mined positions are the corners of 256 um tiles.
+_MINED_MICRONS = 256.0
 
 
-class MultiLabelTiles:
-    """A sequence of ``(image, targets, patientId)`` built from mined positions.
+@dataclass(frozen=True, slots=True)
+class ZoomPlan:
+    """Which zooms are drawn, and how often."""
 
-    Training tiles are composed afresh every epoch. Validation tiles depend only on
-    their index, so every epoch and every model is scored on the same images.
+    zooms: tuple[float, ...]
+    shares: tuple[float, ...]
+
+    def draw(self, nativeMpp: float, rng: np.random.Generator) -> float:
+        """Return a zoom this slide was scanned finely enough for."""
+        limit = nativeMpp / MAX_ENLARGEMENT
+        possible = [(z, s) for z, s in zip(self.zooms, self.shares, strict=True) if z >= limit]
+        if not possible:
+            return nativeMpp
+        zooms, shares = zip(*possible, strict=True)
+        zoom = rng.choice(zooms, p=np.array(shares) / sum(shares))
+        zoom *= 2.0 ** rng.uniform(-_ZOOM_JITTER, _ZOOM_JITTER)
+        return float(np.clip(zoom, max(limit, self.zooms[0]), self.zooms[-1]))
+
+
+class MultiLabelViews:
+    """A sequence of ``(image, targets, mpp, patientId)`` around mined positions.
+
+    Training views are composed afresh every epoch, at a drawn zoom. With ``fixedZooms``
+    the zoom goes round with the index and a view never changes, so every model is
+    scored on the same images.
     """
 
     def __init__(
         self,
         specs: tuple[TileSpec, ...],
-        pixels: SlidePixelCache,
+        reader: ViewReader,
         compositor: MultiLabelCompositor,
-        tileSize: int,
-        mpp: float,
+        iceMaps: IceMapStore,
+        sizePx: int,
         seed: int,
+        plan: ZoomPlan | None = None,
+        fixedZooms: tuple[float, ...] = (),
         augmenter: MultiLabelAugmenter | None = None,
     ) -> None:
         self.specs = specs
-        self._pixels = pixels
+        self._reader = reader
         self._compositor = compositor
-        self._tileSize = tileSize
-        self._mpp = mpp
+        self._iceMaps = iceMaps
+        self._sizePx = sizePx
         self._seed = seed
+        self._plan = plan
+        self._fixedZooms = fixedZooms
         self._augmenter = augmenter
-        self.epoch = 0
 
     def __len__(self) -> int:
-        """Return the number of tiles."""
+        """Return the number of positions."""
         return len(self.specs)
 
-    def __getitem__(self, key: int | tuple[int, int]) -> tuple[np.ndarray, np.ndarray, str]:
-        """Return one tile.
+    def __getitem__(self, key: int | tuple[int, int]) -> tuple[np.ndarray, np.ndarray, float, str]:
+        """Return one view.
 
         Args:
             key: An index, or ``(epoch, index)``. The sampler sends the epoch with
@@ -48,19 +83,28 @@ class MultiLabelTiles:
         """
         epoch, index = key if isinstance(key, tuple) else (0, key)
         spec = self.specs[index]
-        image = self._pixels.read(spec.slideId, spec.x, spec.y, self._tileSize, self._mpp)
+        native = self._reader.slides[spec.slideId].nativeMpp
         rng = np.random.default_rng([self._seed, epoch, index])
-        tile = self._compositor.composeTile(image, rng)
+        mpp = self._plan.draw(native, rng) if self._plan else self._fixedZooms[index % len(self._fixedZooms)]
+        span = self._sizePx * mpp
+        shift = rng.uniform(-_POSITION_JITTER, _POSITION_JITTER, 2) * span
+        x = spec.x * native + _MINED_MICRONS / 2 + shift[0]
+        y = spec.y * native + _MINED_MICRONS / 2 + shift[1]
+        image = self._reader.read(spec.slideId, x / native, y / native, self._sizePx, mpp)
+        ice = None
+        if mpp > VOID_ZOOM[1] and self._iceMaps.has(spec.slideId):
+            ice = self._iceMaps.crop(spec.slideId, x - span / 2, y - span / 2, self._sizePx, mpp)
+        tile = self._compositor.compose(image, mpp, rng, ice)
         pixels, targets = tile.image, tile.targets
         if self._augmenter is not None:
             pixels, targets = self._augmenter.apply(pixels, targets, rng)
-        return np.ascontiguousarray(pixels), np.ascontiguousarray(targets), spec.patientId
+        return np.ascontiguousarray(pixels), np.ascontiguousarray(targets), mpp, spec.patientId
 
 
 class EpochSampler:
-    """Draws a fixed number of tiles per epoch, mixing a window of slides at a time.
+    """Draws a fixed number of positions per epoch, mixing a window of slides at a time.
 
-    Opening a slide is slow and holding it open is cheap, so tiles are shuffled
+    Opening a slide is slow and holding it open is cheap, so positions are shuffled
     within groups of slides rather than across the cohort. Yields ``(epoch, index)``.
     """
 
@@ -77,15 +121,14 @@ class EpochSampler:
         self.epoch = 0
 
     def __len__(self) -> int:
-        """Return how many tiles one epoch yields."""
+        """Return how many views one epoch yields."""
         return self._count
 
     def __iter__(self):
-        """Yield the epoch's tiles."""
+        """Yield the epoch's positions."""
         rng = np.random.default_rng([self._seed, self.epoch])
-        chosen = rng.choice(self._total, self._count, replace=False)
         wanted = np.zeros(self._total, dtype=bool)
-        wanted[chosen] = True
+        wanted[rng.choice(self._total, self._count, replace=False)] = True
         slides = sorted(self._bySlide)
         rng.shuffle(slides)
         for start in range(0, len(slides), self._window):
@@ -99,10 +142,11 @@ class EpochSampler:
             yield from ((self.epoch, index) for index in group)
 
 
-def collate(batch: list[tuple[np.ndarray, np.ndarray, str]]):
+def collate(batch: list[tuple[np.ndarray, np.ndarray, float, str]]):
     """Stack a batch as compact integer tensors; widening happens on the GPU."""
     import torch
 
     images = torch.from_numpy(np.stack([item[0] for item in batch]))
     targets = torch.from_numpy(np.stack([item[1] for item in batch]).astype(np.int32))
-    return images, targets, [item[2] for item in batch]
+    zooms = torch.tensor([item[2] for item in batch], dtype=torch.float32)
+    return images, targets, zooms, [item[3] for item in batch]

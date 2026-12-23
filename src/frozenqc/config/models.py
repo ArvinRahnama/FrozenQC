@@ -413,10 +413,16 @@ class MultiLabelConfig:
             and decoder from. Recorded with the run, because it changes what a
             comparison with that baseline means.
         voidHead: Also outline individual ice voids.
-        voidCoupling: Feed the local void frequency to the ice-crystal output.
+        zoomConditioning: Tell the network the zoom of each view.
         dropout: Channel dropout before the heads.
-        tileSize: Tile side in pixels.
-        mpp: Working resolution in microns per pixel.
+        tileSize: Side of a view in pixels, at every zoom.
+        mpp: Resolution of the closest view used on whole slides, in microns per pixel.
+        trainZooms: Resolutions the network is trained at. Views are drawn around
+            these with some jitter, so everything between them is covered too.
+        zoomShares: Share of training views at each of them.
+        zooms: Resolutions combined on whole slides, closest first. Those a slide
+            was not scanned finely enough for are left out.
+        fusionCanvases: Wide validation canvases used to learn how to combine them.
         voids: Definition of an ice void.
         tilesPerSlide: Most mined tiles used from one slide.
         tilesPerEpoch: Tiles drawn per epoch; 0 uses all of them.
@@ -449,14 +455,18 @@ class MultiLabelConfig:
     pretrained: bool = True
     initFrom: str = ""
     voidHead: bool = True
-    voidCoupling: bool = True
+    zoomConditioning: bool = True
     dropout: float = 0.1
     tileSize: int = 512
     mpp: float = 0.5
+    trainZooms: tuple[float, ...] = (0.25, 0.5, 1.0, 2.0, 4.0, 8.0)
+    zoomShares: tuple[float, ...] = (0.1, 0.3, 0.15, 0.2, 0.15, 0.1)
+    zooms: tuple[float, ...] = (0.5, 2.0, 8.0)
+    fusionCanvases: int = 60
     voids: VoidParameters = field(default_factory=VoidParameters)
     tilesPerSlide: int = 40
-    tilesPerEpoch: int = 4000
-    validationTiles: int = 600
+    tilesPerEpoch: int = 5000
+    validationTiles: int = 800
     epochs: int = 30
     batchSize: int = 8
     numWorkers: int = 6
@@ -484,6 +494,12 @@ class MultiLabelConfig:
             raise ConfigurationError(
                 "multilabel.outputMpp must be a whole multiple of multilabel.mpp."
             )
+        if len(self.trainZooms) != len(self.zoomShares) or min(self.zoomShares, default=0) <= 0:
+            raise ConfigurationError("multilabel.zoomShares needs one positive share per training zoom.")
+        if not self.zooms or list(self.zooms) != sorted(self.zooms) or self.zooms[0] != self.mpp:
+            raise ConfigurationError("multilabel.zooms must rise and start with multilabel.mpp.")
+        if min(self.zooms) < min(self.trainZooms) or max(self.zooms) > max(self.trainZooms):
+            raise ConfigurationError("multilabel.zooms must lie within the training zooms.")
         if not 0.0 <= self.overlap < 0.9:
             raise ConfigurationError("multilabel.overlap must be in [0, 0.9).")
         if min(self.epochs, self.batchSize, self.batchSizeInference, self.readWorkers) < 1:

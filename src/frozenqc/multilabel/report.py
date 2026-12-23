@@ -97,7 +97,8 @@ def writeSlide(
         "reviewFraction": float(review.sum()) / sectionPixels,
         "overlapFraction": float(((layers >= 2) & maps.section).sum()) / sectionPixels,
         "classes": classes,
-        "tiles": maps.tiles,
+        "zoomsUmPerPixel": list(maps.zooms),
+        "views": maps.tiles,
         "seconds": round(maps.seconds, 1),
         "note": "Research output. The model has not been validated against pathologist annotations.",
     }

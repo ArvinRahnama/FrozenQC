@@ -13,7 +13,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import Any
 
 import cv2
 import numpy as np
@@ -23,6 +22,8 @@ from frozenqc.artifactseg.benchmark import BenchmarkSet
 from frozenqc.artifactseg.constants import CLASS_BACKGROUND, CLASS_TISSUE, TEST_SET_PROVENANCES
 from frozenqc.artifactseg.models import AnnotationRegion
 from frozenqc.artifactseg.raster import rasteriseRegions
+from frozenqc.multilabel.infer import SlideMaps
+from frozenqc.multilabel.losses import unpack
 from frozenqc.multilabel.metrics import HistogramAccumulator
 from frozenqc.multilabel.targets import ALL_BITS, VOID_BIT
 from frozenqc.multilabel.taxonomy import BASELINE_OFFSET, CHANNEL_NAMES, VOID_CHANNEL, bit
@@ -63,36 +64,48 @@ def humanOnly(regions: Iterable[AnnotationRegion]) -> tuple[AnnotationRegion, ..
     return tuple(region for region in regions if region.provenance in TEST_SET_PROVENANCES)
 
 
-def coveringTiles(
-    regions: Iterable[AnnotationRegion], level0Tile: int
-) -> list[tuple[int, int]]:
-    """Return the cells of a fixed grid that drawn regions touch.
+def scoreSlide(
+    accumulator: HistogramAccumulator, maps: SlideMaps, regions: tuple[AnnotationRegion, ...], patient: str
+) -> None:
+    """Add one finished slide, compared with the regions people drew on it.
 
-    A grid rather than one tile per region, so no pixel is scored twice.
+    What is scored is the delivered probability map, with every zoom combined.
     """
-    cells = set()
-    for region in regions:
-        left, top, right, bottom = region.bounds
-        for row in range(max(0, top) // level0Tile, max(0, bottom) // level0Tile + 1):
-            for column in range(max(0, left) // level0Tile, max(0, right) // level0Tile + 1):
-                cells.add((column * level0Tile, row * level0Tile))
-    return sorted(cells, key=lambda cell: (cell[1], cell[0]))
+    if maps.probabilities is None:
+        raise ValueError("Scoring needs probability maps.")
+    scale = maps.grid.scale
+    # Drawn regions are few and far apart, so each connected block is scored alone.
+    for left, top, right, bottom in _blocks(regions):
+        x0, y0 = max(0, int(left / scale)), max(0, int(top / scale))
+        x1 = min(maps.grid.width, int(np.ceil(right / scale)) + 1)
+        y1 = min(maps.grid.height, int(np.ceil(bottom / scale)) + 1)
+        if x1 <= x0 or y1 <= y0:
+            continue
+        origin = (int(round(x0 * scale)), int(round(y0 * scale)))
+        targets = rasteriseMultiLabel(regions, origin, (x1 - x0, y1 - y0), scale)
+        present, known = unpack(torch.from_numpy(targets.astype(np.int32))[None])
+        known = known & torch.from_numpy(maps.examined[y0:y1, x0:x1])[None, None]
+        values = torch.from_numpy(maps.probabilities[:, y0:y1, x0:x1].astype(np.float32) / 255.0)
+        accumulator.update(values[None], present, known, [patient])
 
 
-@torch.no_grad()
-def scoreTargets(
-    segmenter: Any, tiles: Iterable[tuple[np.ndarray, np.ndarray, str]], names: tuple[str, ...]
-) -> HistogramAccumulator:
-    """Score calibrated probabilities on ``(rgb, targets, patientId)`` tiles."""
-    from frozenqc.multilabel.losses import unpack
-
-    accumulator = HistogramAccumulator(names)
-    for rgb, targets, patient in tiles:
-        probabilities = segmenter.probabilities(torch.from_numpy(rgb)[None])
-        packed = torch.from_numpy(targets.astype(np.int32))[None].to(probabilities.device)
-        present, known = unpack(packed)
-        accumulator.update(probabilities, present, known, [patient])
-    return accumulator
+def _blocks(regions: Iterable[AnnotationRegion]) -> list[tuple[int, int, int, int]]:
+    """Merge the boxes of touching regions, so that no pixel is scored twice."""
+    boxes = [tuple(int(edge) for edge in region.bounds) for region in regions]
+    merged = True
+    while merged:
+        merged = False
+        for a in range(len(boxes)):
+            for b in range(a + 1, len(boxes)):
+                p, q = boxes[a], boxes[b]
+                if p[0] <= q[2] and q[0] <= p[2] and p[1] <= q[3] and q[1] <= p[3]:
+                    joined = (min(p[0], q[0]), min(p[1], q[1]), max(p[2], q[2]), max(p[3], q[3]))
+                    boxes = [box for k, box in enumerate(boxes) if k not in (a, b)] + [joined]
+                    merged = True
+                    break
+            if merged:
+                break
+    return boxes
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,6 +176,5 @@ def agreement(
 
 
 __all__ = [
-    "Agreement", "agreement", "benchmarkExtents", "coveringTiles", "humanOnly", "rasteriseMultiLabel",
-    "scoreTargets",
+    "Agreement", "agreement", "benchmarkExtents", "humanOnly", "rasteriseMultiLabel", "scoreSlide",
 ]

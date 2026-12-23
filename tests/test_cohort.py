@@ -15,9 +15,9 @@ from frozenqc.config.service import loadConfig
 from frozenqc.core.exceptions import ConfigurationError, DataIntegrityError, DatasetError
 from frozenqc.data import gdc
 from frozenqc.data.slides import SlideRoot, indexSlides
-from frozenqc.data.splits import ARMS, CohortSplit, loadSplit, writeSplit
+from frozenqc.data.splits import ARMS, CohortSplit, extendSplit, loadSplit, newestSplit, writeSplit
 from frozenqc.multilabel.dataset import EpochSampler
-from frozenqc.multilabel.evaluate import coveringTiles, humanOnly, rasteriseMultiLabel
+from frozenqc.multilabel.evaluate import _blocks, humanOnly, rasteriseMultiLabel
 from frozenqc.multilabel.taxonomy import bitsOf
 
 DEFAULT = Path("configs/default.yaml")
@@ -181,6 +181,51 @@ def test_testTilesAreDrawnBlindToTheRuleAndAssistedOnesAreNot() -> None:
     assert np.mean([x > 370 for x, _ in assisted]) > 0.75
 
 
-def test_scoringTilesCoverTheRegionsOnce() -> None:
-    cells = coveringTiles([region("fold", (10, 10, 600, 90)), region("tear", (500, 20, 700, 80))], 512)
-    assert cells == [(0, 0), (512, 0)]
+def test_touchingRegionsAreScoredAsOneBlock() -> None:
+    regions = [region("fold", (0, 0, 60, 60)), region("tear", (50, 50, 90, 90)), region("fold", (500, 0, 520, 9))]
+    assert sorted(_blocks(regions)) == [(0, 0, 90, 90), (500, 0, 520, 9)]
+
+
+def test_downloadsKeepToTheirHoursAndPauseWithoutLoss(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import datetime
+
+    window = gdc.DailyWindow.parse("04:00-09:00")
+    hours = [h for h in range(24) if window.isOpen(datetime(2026, 1, 1, h))]
+    assert hours == [4, 5, 6, 7, 8]
+    night = gdc.DailyWindow.parse("22:00-06:00")
+    assert night.isOpen(datetime(2026, 1, 1, 23)) and not night.isOpen(datetime(2026, 1, 1, 12))
+    with pytest.raises(DatasetError):
+        gdc.DailyWindow.parse("4am")
+
+    class Endless:
+        status = 200
+
+        def read(self, size: int) -> bytes:
+            return b"x" * 100
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+    monkeypatch.setattr(gdc.urllib.request, "urlopen", lambda request, timeout: Endless())
+    answers = iter([True, True, True, False])
+    slide = gdc.RemoteSlide("1", "a.svs", "0", 10**6, "TCGA-X", "P", "S")
+    assert gdc.download(slide, tmp_path, allowed=lambda: next(answers)) is None
+    assert (tmp_path / "TCGA-X" / "a.svs.part").stat().st_size == 300
+
+
+def test_newOrgansJoinWithoutMovingAnyone(tmp_path: Path) -> None:
+    old = CohortSplit({**{arm: () for arm in ARMS if arm != "testOrgans"}, "train": ("A", "B"), "lockedTest": ("L",)})
+    slides = [("A", "GBM"), ("L", "GBM")] + [(f"K{i}", "KIRC") for i in range(8)] + [(f"S{i}", "STAD") for i in range(5)]
+    new = extendSplit(old, slides, ["STAD"])
+    assert set(new.arms["testOrgans"]) == {f"S{i}" for i in range(5)}
+    assert len(new.arms["validation"]) == 2 and len(new.arms["train"]) == 8
+    assert {"A", "B"} <= set(new.arms["train"]) and new.arms["lockedTest"] == ("L",)
+    assert extendSplit(new, slides, ["STAD"]).fingerprint == new.fingerprint
+    with pytest.raises(DataIntegrityError):
+        extendSplit(new, slides, ["KIRC"])
+    writeSplit(old, "one", tmp_path / "cohort_v1.json")
+    writeSplit(new, "two", tmp_path / "cohort_v2.json")
+    assert newestSplit(tmp_path)[0] == 2
