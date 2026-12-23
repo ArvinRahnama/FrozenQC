@@ -52,6 +52,9 @@ def _parser() -> argparse.ArgumentParser:
     fit.add_argument("--resume", action="store_true")
     test = add("evaluate", _evaluate, "Score a model on real tiles.")
     test.add_argument("--model", type=Path, required=True)
+    test.add_argument("--human", metavar="ARM", help="score against human annotations of one split arm")
+    test.add_argument("--unlock-test", action="store_true",
+                      help="allow the locked test arm; only once model and protocol are frozen")
     predict = add("predict", _predict, "Write one mask per artifact for whole slides.")
     predict.add_argument("--model", type=Path, required=True)
     predict.add_argument("--slide", action="append", help="slide id or path to a slide; repeatable")
@@ -63,6 +66,8 @@ def _parser() -> argparse.ArgumentParser:
     draw.add_argument("--slides", type=int, default=20)
     draw.add_argument("--tiles", type=int, default=5, help="tiles per slide")
     draw.add_argument("--offset", type=int, default=0)
+    draw.add_argument("--assisted", action="store_true",
+                      help="training labels only: prefer suspicious tiles and pre-draw outlines")
     load = add("annotate-import", _annotateImport, "Read a saved annotation page.")
     load.add_argument("file", type=Path)
     load.add_argument("--annotator", required=True)
@@ -153,6 +158,9 @@ def _evaluate(config: AppConfig, args: argparse.Namespace) -> None:
     from frozenqc.data.splits import loadSplit
     from frozenqc.multilabel.evaluate import agreement, benchmarkExtents
 
+    if args.human:
+        _evaluateHuman(config, args)
+        return
     segmenter, record = _segmenter(config, args.model)
     benchmark = loadBenchmark(config.paths.outputsDir / "artifactseg" / "benchmark" / "blind-120")
     split = loadSplit()
@@ -178,6 +186,64 @@ def _evaluate(config: AppConfig, args: argparse.Namespace) -> None:
     result["meanIceExtentJudged"] = float(np.mean([t.extentOf("iceCrystal") for t in benchmark.tiles]))
     path = args.model / "graded_tiles.json"
     path.write_text(json.dumps(result, indent=1), encoding=TEXT_ENCODING)
+    print("wrote", path)
+
+
+def _evaluateHuman(config: AppConfig, args: argparse.Namespace) -> None:
+    import numpy as np
+
+    from frozenqc.artifactseg.dataset import SlideAccess, SlidePixelCache
+    from frozenqc.artifactseg.factory import buildAnnotationStore
+    from frozenqc.data.slides import indexSlides
+    from frozenqc.data.splits import loadSplit
+    from frozenqc.multilabel.evaluate import (
+        coveringTiles,
+        humanOnly,
+        rasteriseMultiLabel,
+        scoreTargets,
+    )
+    from frozenqc.multilabel.train import TARGET_NAMES, metricRecord
+    from frozenqc.wsi.reader import OpenSlideReader
+
+    split = loadSplit()
+    members = split.patients(args.human, unlock=args.unlock_test)
+    segmenter, record = _segmenter(config, args.model)
+    trained = record["settings"]
+    slides = indexSlides(config.paths.slideRoots).bySlideId()
+    store = buildAnnotationStore(config)
+    work, access = [], {}
+    for slideId in store.slideIds():
+        annotations = store.load(slideId)
+        if annotations is None or slideId not in slides or slides[slideId].patientId not in members:
+            continue
+        regions = humanOnly(annotations.regions)
+        if regions:
+            slide = slides[slideId]
+            access[slideId] = SlideAccess(slideId, slide.patientId, slide.slidePath, annotations.nativeMpp)
+            work.append((slide, annotations.nativeMpp, regions))
+    if not work:
+        raise ConfigurationError(f"No human annotations for the {args.human} arm. Import some with 'annotate-import'.")
+    pixels = SlidePixelCache(OpenSlideReader(), access)
+    size = trained["tileSize"]
+
+    def tiles():
+        for slide, native, regions in work:
+            level0Tile = int(round(size * trained["mpp"] / native))
+            for x, y in coveringTiles(regions, level0Tile):
+                targets = rasteriseMultiLabel(regions, (x, y), (size, size), level0Tile / size)
+                yield pixels.read(slide.slideId, x, y, size, trained["mpp"]), targets, slide.patientId
+
+    accumulator = scoreTargets(segmenter, tiles(), TARGET_NAMES)
+    thresholds = segmenter.calibratedThresholds().cpu().numpy().ravel()
+    result = metricRecord(accumulator, np.asarray(thresholds))
+    result |= {"arm": args.human, "slides": len(work), "regions": sum(len(r) for _, _, r in work),
+               "splitFingerprint": split.fingerprint}
+    path = args.model / f"human_{args.human}.json"
+    path.write_text(json.dumps(result, indent=1), encoding=TEXT_ENCODING)
+    for item in result["classes"]:
+        if item["presentPixels"]:
+            print(f"{item['name']:15s} Dice {item['dice']:.3f} [{item['diceLow']:.3f}, {item['diceHigh']:.3f}]"
+                  f"  precision {item['precision']:.3f}  recall {item['recall']:.3f}  patients {item['patients']}")
     print("wrote", path)
 
 
@@ -242,6 +308,8 @@ def _annotateExport(config: AppConfig, args: argparse.Namespace) -> None:
     from frozenqc.data.splits import loadSplit
     from frozenqc.wsi.reader import OpenSlideReader
 
+    if args.assisted and args.arm != "train":
+        raise ConfigurationError("--assisted would bias a test set; it is allowed for the train arm only.")
     # Annotating the locked arm is how it becomes a test set; only predicting on it is guarded.
     members = loadSplit().patients(args.arm, unlock=True)
     patients = [p for p in indexSlides(config.paths.slideRoots).patients if p.patientId in members]
@@ -262,7 +330,7 @@ def _annotateExport(config: AppConfig, args: argparse.Namespace) -> None:
         tileSize=config.artifactSeg.tileSize, readWorkers=config.compute.qcReadWorkers,
     ).run(
         tuple((s.slideId, s.patientId, s.slidePath) for s in chosen), tilesPerSlide=args.tiles,
-        sessionId=f"{args.arm}-{args.offset:03d}-{len(chosen)}x{args.tiles}", seed=config.multilabel.seed,
+        sessionId=f"{args.arm}-{args.offset:03d}-{len(chosen)}x{args.tiles}", seed=config.multilabel.seed, unbiased=not args.assisted,
     )
     print(f"{session.tileCount} tiles from {session.slideCount} slides. Open in a browser: {session.path}")
 

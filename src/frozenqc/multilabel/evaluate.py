@@ -24,7 +24,7 @@ from frozenqc.artifactseg.constants import CLASS_BACKGROUND, CLASS_TISSUE, TEST_
 from frozenqc.artifactseg.models import AnnotationRegion
 from frozenqc.artifactseg.raster import rasteriseRegions
 from frozenqc.multilabel.metrics import HistogramAccumulator
-from frozenqc.multilabel.targets import ALL_BITS, ICE_BIT, VOID_BIT
+from frozenqc.multilabel.targets import ALL_BITS, VOID_BIT
 from frozenqc.multilabel.taxonomy import BASELINE_OFFSET, CHANNEL_NAMES, VOID_CHANNEL, bit
 
 ARTIFACT_BITS = (1 << VOID_CHANNEL) - 1
@@ -61,6 +61,22 @@ def rasteriseMultiLabel(
 def humanOnly(regions: Iterable[AnnotationRegion]) -> tuple[AnnotationRegion, ...]:
     """Keep only regions a person drew or confirmed."""
     return tuple(region for region in regions if region.provenance in TEST_SET_PROVENANCES)
+
+
+def coveringTiles(
+    regions: Iterable[AnnotationRegion], level0Tile: int
+) -> list[tuple[int, int]]:
+    """Return the cells of a fixed grid that drawn regions touch.
+
+    A grid rather than one tile per region, so no pixel is scored twice.
+    """
+    cells = set()
+    for region in regions:
+        left, top, right, bottom = region.bounds
+        for row in range(max(0, top) // level0Tile, max(0, bottom) // level0Tile + 1):
+            for column in range(max(0, left) // level0Tile, max(0, right) // level0Tile + 1):
+                cells.add((column * level0Tile, row * level0Tile))
+    return sorted(cells, key=lambda cell: (cell[1], cell[0]))
 
 
 @torch.no_grad()
@@ -147,5 +163,6 @@ def agreement(
 
 
 __all__ = [
-    "ICE_BIT", "Agreement", "agreement", "benchmarkExtents", "humanOnly", "rasteriseMultiLabel", "scoreTargets",
+    "Agreement", "agreement", "benchmarkExtents", "coveringTiles", "humanOnly", "rasteriseMultiLabel",
+    "scoreTargets",
 ]

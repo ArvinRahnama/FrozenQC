@@ -17,7 +17,7 @@ from frozenqc.data import gdc
 from frozenqc.data.slides import SlideRoot, indexSlides
 from frozenqc.data.splits import ARMS, CohortSplit, loadSplit, writeSplit
 from frozenqc.multilabel.dataset import EpochSampler
-from frozenqc.multilabel.evaluate import humanOnly, rasteriseMultiLabel
+from frozenqc.multilabel.evaluate import coveringTiles, humanOnly, rasteriseMultiLabel
 from frozenqc.multilabel.taxonomy import bitsOf
 
 DEFAULT = Path("configs/default.yaml")
@@ -167,3 +167,20 @@ def test_unknownSettingsAreErrorsAndOverridesApply(tmp_path: Path) -> None:
     for bad in ("multilabel.epoch=3", "multilabel.epochs=three", "multilabel.tileSize=500"):
         with pytest.raises(ConfigurationError):
             loadConfig(DEFAULT, None, [bad])
+
+
+def test_testTilesAreDrawnBlindToTheRuleAndAssistedOnesAreNot() -> None:
+    from frozenqc.application.artifactseg_use_cases import BuildAnnotationSessionUseCase
+
+    image = np.full((400, 800, 3), 120, dtype=np.uint8)
+    image[::2, 400:] = 250
+    builder = BuildAnnotationSessionUseCase(None, Path("."), 4.0, 0.5, 512, 1)
+    blind = builder._choosePositions(image, 60, np.random.default_rng(0), True)
+    assisted = builder._choosePositions(image, 60, np.random.default_rng(0), False)
+    assert 0.35 < np.mean([x > 370 for x, _ in blind]) < 0.65
+    assert np.mean([x > 370 for x, _ in assisted]) > 0.75
+
+
+def test_scoringTilesCoverTheRegionsOnce() -> None:
+    cells = coveringTiles([region("fold", (10, 10, 600, 90)), region("tear", (500, 20, 700, 80))], 512)
+    assert cells == [(0, 0), (512, 0)]

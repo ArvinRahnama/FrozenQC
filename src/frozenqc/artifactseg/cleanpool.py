@@ -35,7 +35,7 @@ Purpose:
     leave enough intact tissue to composite into. The density threshold that
     decides what counts as damaged is no longer a quantile of the cohort: it is
     fitted to 360 blind judgements, in
-    ``docs/ARTIFACT_DETECTION_BLIND_EVALUATION.md``.
+    the prior project (see ``docs/REPOSITORY_AUDIT.md``).
 
 Responsibilities:
     Scoring and selecting tile positions. No slide opening of its own, no

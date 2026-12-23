@@ -824,6 +824,7 @@ class BuildAnnotationSessionUseCase:
         tilesPerSlide: int = 6,
         sessionId: str = "session",
         seed: int = 42,
+        unbiased: bool = False,
     ) -> AnnotationSession:
         """Build a session over the given slides.
 
@@ -839,6 +840,9 @@ class BuildAnnotationSessionUseCase:
             tilesPerSlide: Tiles to present per slide.
             sessionId: Identifier for the session and its saved file.
             seed: Seed for tile selection.
+            unbiased: Draw tiles uniformly over the tissue and show no pre-drawn
+                outlines. Required for a test set: tiles picked and outlined by a
+                rule would favour that rule, and any model trained on it.
 
         Returns:
             A record of what was written.
@@ -858,7 +862,7 @@ class BuildAnnotationSessionUseCase:
                         continue
                     nativeMpp = resolved[0]
                     image, scale = readSlideAtMpp(handle, self._screenMpp, self._readWorkers)
-                    positions = self._choosePositions(image, tilesPerSlide, rng)
+                    positions = self._choosePositions(image, tilesPerSlide, rng, unbiased)
                     level0Size = int(round(self._tileSize * self._fineMpp / nativeMpp))
                     for x, y in positions:
                         x0, y0 = int(round(x * scale)), int(round(y * scale))
@@ -871,7 +875,7 @@ class BuildAnnotationSessionUseCase:
                                 if tile.shape[0] > self._tileSize
                                 else cv2.INTER_LINEAR,
                             )
-                        seeds = seedCandidates(tile, self._fineMpp)
+                        seeds = () if unbiased else seedCandidates(tile, self._fineMpp)
                         seedTotal += len(seeds)
                         tasks.append(
                             AnnotationTask(
@@ -902,7 +906,7 @@ class BuildAnnotationSessionUseCase:
         )
 
     def _choosePositions(
-        self, image: np.ndarray, count: int, rng: np.random.Generator
+        self, image: np.ndarray, count: int, rng: np.random.Generator, unbiased: bool = False
     ) -> tuple[tuple[int, int], ...]:
         """Return tile origins in the screening image's frame.
 
@@ -925,6 +929,9 @@ class BuildAnnotationSessionUseCase:
         ys, xs = np.nonzero(eligible)
         if xs.size == 0:
             return ()
+        if unbiased:
+            drawn = rng.choice(xs.size, size=min(count, xs.size), replace=False)
+            return tuple((int(xs[index]), int(ys[index])) for index in drawn)
         suspicious = max(1, (count * 2) // 3)
         scores = local[ys, xs]
         order = np.argsort(scores)
