@@ -18,7 +18,8 @@ def unpack(targets: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     bits = (1 << torch.arange(TARGET_COUNT, device=targets.device, dtype=torch.int32)).view(
         1, -1, 1, 1
     )
-    packed = targets.to(torch.int32)
+    # Sixteen-bit masks arrive as signed numbers; the mask makes the top bit a bit again.
+    packed = targets.to(torch.int32) & 0xFFFF
     present = (packed[..., 0].unsqueeze(1) & bits) != 0
     known = (packed[..., 1].unsqueeze(1) & bits) == 0
     return present, known

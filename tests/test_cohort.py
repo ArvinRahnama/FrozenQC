@@ -229,3 +229,29 @@ def test_newOrgansJoinWithoutMovingAnyone(tmp_path: Path) -> None:
     writeSplit(old, "one", tmp_path / "cohort_v1.json")
     writeSplit(new, "two", tmp_path / "cohort_v2.json")
     assert newestSplit(tmp_path)[0] == 2
+
+
+class Squares:
+    """A picklable dataset whose items take different times."""
+
+    def __len__(self) -> int:
+        return 23
+
+    def __getitem__(self, key: object) -> object:
+        import time
+
+        if key == "broken":
+            raise ValueError("broken item")
+        time.sleep(0.002 * (hash(key) % 5))
+        return key
+
+
+def test_threadsKeepTheOrderAndPassOnErrors() -> None:
+    from frozenqc.multilabel.dataset import ThreadedLoader
+
+    batches = list(ThreadedLoader(Squares(), 4, 6, join=list))
+    assert [item for batch in batches for item in batch] == list(range(23)) and len(batches[-1]) == 3
+    sampled = ThreadedLoader(Squares(), 4, 6, sampler=list(range(10, 20)), join=list)
+    assert list(sampled) == [[10, 11, 12, 13], [14, 15, 16, 17]] and len(sampled) == 2
+    with pytest.raises(ValueError, match="broken item"):
+        list(ThreadedLoader(Squares(), 1, 2, sampler=[1, "broken", 2], join=list))

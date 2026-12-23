@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import cv2
 import numpy as np
 import torch
 
@@ -18,13 +19,13 @@ from frozenqc.artifactseg.cleanpool import CleanTileScreen
 from frozenqc.artifactseg.dataset import SlideAccess, TileSpec, cleanTileSpecs
 from frozenqc.artifactseg.factory import buildAugmenter, buildCleanPoolStore, screenOf
 from frozenqc.artifactseg.synthetic import DEFAULT_CLASS_WEIGHTS, CompositionPolicy
-from frozenqc.artifactseg.training import initialiseWorker, standardise
+from frozenqc.artifactseg.training import standardise
 from frozenqc.config.models import AppConfig
 from frozenqc.core.constants import TEXT_ENCODING
 from frozenqc.core.exceptions import ConfigurationError, DataIntegrityError
 from frozenqc.data.slides import indexSlides
 from frozenqc.data.splits import CohortSplit, loadSplit
-from frozenqc.multilabel.dataset import EpochSampler, MultiLabelViews, ZoomPlan, collate
+from frozenqc.multilabel.dataset import EpochSampler, MultiLabelViews, ThreadedLoader, ZoomPlan
 from frozenqc.multilabel.foldmaps import MAP_MPP as FOLD_MAP_MPP
 from frozenqc.multilabel.foldmaps import FoldParameters, foldMapKey
 from frozenqc.multilabel.fusion import (
@@ -193,26 +194,10 @@ def buildViews(config: AppConfig, split: CohortSplit, arm: str, training: bool) 
     )
 
 
-def buildLoader(tiles: Any, batchSize: int, workers: int, sampler: Any = None, joined: Any = collate) -> Any:
-    """Return a loader over views or canvases."""
-    return torch.utils.data.DataLoader(
-        tiles,
-        batch_size=batchSize,
-        sampler=sampler,
-        num_workers=workers,
-        collate_fn=joined,
-        worker_init_fn=initialiseWorker if workers else None,
-        pin_memory=torch.cuda.is_available() and joined is collate,
-        persistent_workers=workers > 0 and sampler is not None,
-        prefetch_factor=(4 if joined is collate else 1) if workers else None,
-        drop_last=sampler is not None,
-    )
-
-
 def loadFixedBatches(config: AppConfig, split: CohortSplit, arm: str) -> list[Any]:
     """Build an arm's fixed views once and keep them in memory."""
     settings = config.multilabel
-    return list(buildLoader(buildViews(config, split, arm, False), settings.batchSize, settings.numWorkers))
+    return list(ThreadedLoader(buildViews(config, split, arm, False), settings.batchSize, settings.loaderThreads))
 
 
 @torch.no_grad()
@@ -234,11 +219,6 @@ def evaluateBatches(
                 probabilities[rows], present[rows], known[rows], [patients[row] for row in rows]
             )
     return dict(sorted(results.items()))
-
-
-def _one(batch: list[Any]) -> Any:
-    """Hand a canvas over as it is."""
-    return batch[0]
 
 
 def learnFusion(network: Any, config: AppConfig, split: CohortSplit, device: str) -> dict[str, Any]:
@@ -268,8 +248,8 @@ def learnFusion(network: Any, config: AppConfig, split: CohortSplit, device: str
             return network(standardise(images, device), torch.full((len(images),), zoom, device=device)).float()
 
     evidence = []
-    # Building a canvas takes over 2 GB per process, so three at a time and no more.
-    for image, targets, around, patient in buildLoader(canvases, 1, min(3, settings.numWorkers), joined=_one):
+    # Building a canvas takes over 1 GB, so two at a time and no more.
+    for image, targets, around, patient in ThreadedLoader(canvases, 1, 2, join=lambda batch: batch[0], ahead=2):
         answers = canvasEvidence(
             predict, image, targets, around, settings.zooms, settings.tileSize, settings.batchSizeInference, device
         )
@@ -293,7 +273,7 @@ def runIdentifier(config: AppConfig, split: CohortSplit) -> str:
     """Return a name derived from everything that decides the fitted weights."""
     settings = dataclasses.asdict(config.multilabel)
     for name in (
-        "numWorkers", "overlap", "outputMpp", "batchSizeInference", "readWorkers",
+        "loaderThreads", "overlap", "outputMpp", "batchSizeInference", "readWorkers",
         "minRegionMicrons2", "marginMicrons", "reviewEntropy", "writeProbabilities", "zooms",
         "fusionCanvases",
     ):
@@ -333,6 +313,8 @@ def train(config: AppConfig, resume: bool = False) -> Path:
     directory = config.paths.checkpointsDir / "multilabel" / identifier
     directory.mkdir(parents=True, exist_ok=True)
     seedEverything(settings.seed, deterministic=config.reproducibility.deterministic)
+    # Views are prepared side by side; each one stays on its own thread.
+    cv2.setNumThreads(1)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     amp = buildAmp(True, device, "auto")
     started = time.time()
@@ -426,7 +408,7 @@ def _fit(
     first, best, bestEpoch = progress
     tiles = buildViews(config, split, "train", True)
     sampler = EpochSampler(tiles.specs, settings.tilesPerEpoch, settings.seed)
-    loader = buildLoader(tiles, settings.batchSize, settings.numWorkers, sampler)
+    loader = ThreadedLoader(tiles, settings.batchSize, settings.loaderThreads, sampler)
     _logger.info(
         "%s: %d training positions from %d patients, %d validation views.",
         directory.name, len(tiles), len({s.patientId for s in tiles.specs}),
@@ -502,19 +484,7 @@ def _fit(
         if epoch - bestEpoch >= settings.patience:
             _logger.info("No improvement for %d epochs; stopping.", settings.patience)
             break
-    _stopWorkers(loader)
     return best, bestEpoch
-
-
-def _stopWorkers(loader: Any) -> None:
-    """End a loader's processes now instead of whenever it is collected.
-
-    Each holds about 2 GB on Windows.
-    """
-    iterator = getattr(loader, "_iterator", None)
-    if iterator is not None:
-        iterator._shutdown_workers()  # noqa: SLF001 - the loader offers no public way
-        loader._iterator = None  # noqa: SLF001
 
 
 def metricRecord(accumulator: HistogramAccumulator, thresholds: np.ndarray) -> dict[str, Any]:

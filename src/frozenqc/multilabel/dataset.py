@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
+import itertools
+import pickle
+import queue
+from collections import deque
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
@@ -171,6 +178,88 @@ def collate(batch: list[tuple[np.ndarray, np.ndarray, float, str]]):
     import torch
 
     images = torch.from_numpy(np.stack([item[0] for item in batch]))
-    targets = torch.from_numpy(np.stack([item[1] for item in batch]).astype(np.int32))
+    # Reinterpreted, not converted: sixteen bits are sixteen bits.
+    targets = torch.from_numpy(np.stack([item[1] for item in batch]).view(np.int16))
     zooms = torch.tensor([item[2] for item in batch], dtype=torch.float32)
     return images, targets, zooms, [item[3] for item in batch]
+
+
+class ThreadedLoader:
+    """Prepares batches ahead of time on threads of this process.
+
+    A loader made of processes would load the deep-learning libraries once per
+    process, about 2 GB each on Windows, which this machine does not have to spare.
+    Threads share them. Reading, resizing and filtering release the interpreter, so
+    threads do run side by side.
+
+    Every thread works on its own copy of the dataset, because open slides cannot be
+    shared safely while others are being closed.
+    """
+
+    def __init__(
+        self,
+        dataset: Any,
+        batchSize: int,
+        threads: int,
+        sampler: Any = None,
+        join: Callable[[list[Any]], Any] = collate,
+        ahead: int = 4,
+    ) -> None:
+        """Initialise the loader.
+
+        Args:
+            dataset: Anything indexable that can be pickled.
+            batchSize: Items per batch.
+            threads: Items prepared at the same time.
+            sampler: Order of the items; ``None`` takes each once, in order, and keeps
+                a last, smaller batch. With a sampler that batch is dropped.
+            join: Turns a list of items into a batch.
+            ahead: Batches kept ready.
+        """
+        self._copies = [pickle.loads(pickle.dumps(dataset)) for _ in range(max(1, threads))]
+        self._count = len(dataset)
+        self._batchSize = batchSize
+        self._sampler = sampler
+        self._join = join
+        self._ahead = ahead
+
+    def __len__(self) -> int:
+        """Return the number of batches."""
+        if self._sampler is not None:
+            return len(self._sampler) // self._batchSize
+        return -(-self._count // self._batchSize)
+
+    def __iter__(self) -> Iterator[Any]:
+        """Yield the batches in order."""
+        order = iter(self._sampler if self._sampler is not None else range(self._count))
+        free: queue.SimpleQueue = queue.SimpleQueue()
+        for copy in self._copies:
+            free.put(copy)
+
+        def prepare(key: Any) -> Any:
+            dataset = free.get()
+            try:
+                return dataset[key]
+            finally:
+                free.put(dataset)
+
+        with ThreadPoolExecutor(len(self._copies)) as pool:
+            waiting: deque[list[Any]] = deque()
+
+            def refill() -> None:
+                while len(waiting) < self._ahead:
+                    keys = list(itertools.islice(order, self._batchSize))
+                    if not keys or (self._sampler is not None and len(keys) < self._batchSize):
+                        return
+                    waiting.append([pool.submit(prepare, key) for key in keys])
+
+            try:
+                refill()
+                while waiting:
+                    batch = self._join([job.result() for job in waiting.popleft()])
+                    refill()
+                    yield batch
+            finally:
+                for jobs in waiting:
+                    for job in jobs:
+                        job.cancel()

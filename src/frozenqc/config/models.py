@@ -429,7 +429,7 @@ class MultiLabelConfig:
         validationTiles: Fixed validation tiles, spread over the validation patients.
         epochs: Training epochs.
         batchSize: Tiles per step.
-        numWorkers: Loader processes. Each commits about 2 GB on Windows.
+        loaderThreads: Views prepared at the same time.
         learningRate: Peak learning rate.
         weightDecay: Weight decay.
         diceWeight: Weight of the Dice term.
@@ -469,7 +469,7 @@ class MultiLabelConfig:
     validationTiles: int = 800
     epochs: int = 30
     batchSize: int = 8
-    numWorkers: int = 5
+    loaderThreads: int = 10
     learningRate: float = 3e-4
     weightDecay: float = 1e-3
     diceWeight: float = 1.0
