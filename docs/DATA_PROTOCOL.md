@@ -2,7 +2,7 @@
 
 ## Slides
 
-Slides are in `dataset/<project>/`, which is not committed. The 1,097 TCGA-GBM slides were copied from the prior
+Slides are in `dataset/<file id>/<slide>.svs`, which is not committed. The 1,097 TCGA-GBM slides were copied from the prior
 project on 23 December 2026 and compared byte for byte. Other folders can be added in
 `configs/paths.local.yaml`. A missing folder or a duplicated slide stops the program. Only frozen sections
 (`TS`, `BS`, `MS`) are indexed.

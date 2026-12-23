@@ -31,7 +31,7 @@ def touch(root: Path, *names: str) -> None:
 
 def test_indexKeepsFrozenSectionsFromSeveralRoots(tmp_path: Path) -> None:
     touch(tmp_path / "a", "u1/TCGA-02-0001-01A-01-TS1.aa.svs", "u2/TCGA-02-0001-01Z-00-DX1.bb.svs", "notes.svs")
-    touch(tmp_path / "b", "TCGA-KIRC/TCGA-A3-0002-01A-01-BS1.cc.svs")
+    touch(tmp_path / "b", "u3/TCGA-A3-0002-01A-01-BS1.cc.svs")
     manifest = indexSlides([SlideRoot(tmp_path / "a", "TCGA-GBM"), SlideRoot(tmp_path / "b")])
     assert {(s.slideId, s.project, s.siteCode) for s in manifest.slides} == {
         ("TCGA-02-0001-01A-01-TS1", "TCGA-GBM", "02"), ("TCGA-A3-0002-01A-01-BS1", "TCGA-KIRC", "A3")}
@@ -154,7 +154,7 @@ def test_onlyCompleteAndIntactSlidesReachTheDataset(tmp_path: Path) -> None:
         (incoming / slide.fileId / slide.fileName).write_bytes(content)
     (incoming / "1" / "a.svs.partial").unlink()
     assert gdc.collect(good, incoming, root) and gdc.isComplete(good, root) and not (incoming / "1").exists()
-    assert (root / "TCGA-X" / "1" / "a.svs").read_bytes() == content
+    assert (root / "1" / "a.svs").read_bytes() == content
     assert not gdc.collect(bad, incoming, root) and not gdc.isComplete(bad, root) and not (incoming / "2").exists()
 
 

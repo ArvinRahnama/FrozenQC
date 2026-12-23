@@ -1,9 +1,8 @@
 """Slide index over one or more dataset roots.
 
 Purpose:
-    Slides are referenced by address and never copied. A root is a directory plus
-    the project its slides belong to, so a cohort can span several drives and new
-    downloads join by adding a root to the configuration.
+    Slides are referenced by address. A root is a directory searched to any depth, so
+    a cohort can span several drives. The project of a slide follows from its name.
 
 Responsibilities:
     Finding slides and parsing TCGA barcodes. Opens no slide.
@@ -11,11 +10,14 @@ Responsibilities:
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
+from frozenqc.core.constants import TEXT_ENCODING
 from frozenqc.core.exceptions import DataIntegrityError
 from frozenqc.utils.logging import getLogger
 
@@ -25,6 +27,8 @@ _logger = getLogger(__name__)
 # FFPE diagnostic slides are "DX" and are outside the scope of this project.
 FROZEN_SECTION_CODES: frozenset[str] = frozenset({"TS", "BS", "MS"})
 
+SITE_PROJECTS = Path("configs/site_projects.json")
+
 
 @dataclass(frozen=True, slots=True)
 class SlideRoot:
@@ -32,9 +36,8 @@ class SlideRoot:
 
     Attributes:
         path: Directory searched recursively.
-        project: Project identifier, e.g. ``TCGA-GBM``. When empty, the name of
-            the first sub-directory is used, which is how the downloader lays
-            slides out (``<root>/<project>/<file>``).
+        project: Project identifier, e.g. ``TCGA-GBM``. When empty, the site code
+            in each slide's name tells the project, see :func:`projectOf`.
     """
 
     path: Path
@@ -105,6 +108,25 @@ def parseSlideName(name: str) -> tuple[str, str, str, str] | None:
     return slideId, "-".join(fields[:3]), fields[1], fields[5][:2].upper()
 
 
+@lru_cache(maxsize=1)
+def _siteProjects() -> dict[str, str]:
+    """Return the TCGA project of every source site code."""
+    table = json.loads(SITE_PROJECTS.read_text(encoding=TEXT_ENCODING))
+    return {code: project for project, codes in table.items() for code in codes.split()}
+
+
+def projectOf(slideId: str) -> str:
+    """Return the project a slide belongs to, read from its name.
+
+    TCGA gave every source site a code for each study, so the code tells the study. The
+    table lists the codes of all frozen slides on the GDC portal.
+    """
+    fields = slideId.split("-")
+    if fields[0] == "HCM":
+        return "HCMI-CMDC"
+    return _siteProjects().get(fields[1], "unknown")
+
+
 def indexSlides(roots: Iterable[SlideRoot], extension: str = ".svs") -> DatasetManifest:
     """Index every frozen slide under the given roots.
 
@@ -131,7 +153,7 @@ def indexSlides(roots: Iterable[SlideRoot], extension: str = ".svs") -> DatasetM
                 raise DataIntegrityError(
                     f"Slide {slideId} exists twice: {found[slideId].slidePath} and {path}."
                 )
-            project = root.project or path.relative_to(root.path).parts[0]
+            project = root.project or projectOf(slideId)
             found[slideId] = SlideRecord(
                 slideId, patientId, siteCode, sectionCode, project, path
             )

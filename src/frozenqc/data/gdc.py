@@ -220,11 +220,8 @@ class DailyWindow:
 
 
 def slidePath(slide: RemoteSlide, root: Path) -> Path:
-    """Return where a slide belongs: ``<root>/<project>/<file id>/<file>``.
-
-    This is how gdc-client lays out a project, and how the brain slides are stored.
-    """
-    return root / slide.project / slide.fileId / slide.fileName
+    """Return where a slide belongs: ``<root>/<file id>/<file>``, as gdc-client does it."""
+    return root / slide.fileId / slide.fileName
 
 
 def isComplete(slide: RemoteSlide, root: Path) -> bool:

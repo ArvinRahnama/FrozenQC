@@ -1,10 +1,9 @@
 # Copy to configs/paths.local.yaml and edit. The copy is not committed.
-# Slides are only read. Under a root they are laid out as <project>/.../<slide>.svs,
-# so the project (and with it the organ) is taken from the folder name.
+# Slides are only read. They are laid out as <root>/<file id>/<slide>.svs, the way the
+# NIH's download tool does it. The slide's name tells the project and with it the organ.
 paths:
   slideRoots:
     - path: dataset
-    # A folder without project sub-folders needs the project spelled out:
-    # - path: D:/slides/tcga-gbm
-    #   project: TCGA-GBM
+    # More folders can follow:
+    # - path: D:/more-slides
   priorProjectDir: null

@@ -21,7 +21,7 @@ cp configs/paths.example.yaml configs/paths.local.yaml   # then enter where your
 frozenqc info
 ```
 
-Put slides in `dataset/<project>/`, or enter other folders. Slides are never changed.
+Put slides in `dataset/`, or enter other folders. Slides are never changed.
 
 Slides scanned at any magnification from 40x down to about 5x are read. Every spot is looked at close up and
 from afar, and the answers are combined; see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
