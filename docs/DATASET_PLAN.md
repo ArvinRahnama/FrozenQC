@@ -66,7 +66,7 @@ frozenqc gdc-download --root dataset --window 00:00-05:00 \
     --manifest outputs/gdc/slides.csv outputs/gdc/stage2/slides.csv outputs/gdc/stage3/slides.csv outputs/gdc/stage4/slides.csv
 ```
 
-An unfinished slide waits in `cache/gdc-client/` and is continued the next night. A slide enters `dataset/` only
-when it is complete and its checksum is right. Downloading stops when 100 GB of the disk are left (`--keep-free-gb`).
+An unfinished slide waits in `cache/gdc-client/` and is continued the next night. A slide enters the dataset only
+when it is complete and its checksum is right, as `dataset/<project>/<file id>/<slide>.svs`, the layout of the brain slides. Downloading stops when 100 GB of the disk are left (`--keep-free-gb`).
 
 Between 1 and 4 MB/s were measured here, 18 to 72 GB a night, so all four stages take 4 to 14 nights.

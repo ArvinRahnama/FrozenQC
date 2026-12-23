@@ -152,7 +152,9 @@ def test_onlyCompleteAndIntactSlidesReachTheDataset(tmp_path: Path) -> None:
     for slide in (good, bad):
         (incoming / slide.fileId).mkdir(exist_ok=True)
         (incoming / slide.fileId / slide.fileName).write_bytes(content)
+    (incoming / "1" / "a.svs.partial").unlink()
     assert gdc.collect(good, incoming, root) and gdc.isComplete(good, root) and not (incoming / "1").exists()
+    assert (root / "TCGA-X" / "1" / "a.svs").read_bytes() == content
     assert not gdc.collect(bad, incoming, root) and not gdc.isComplete(bad, root) and not (incoming / "2").exists()
 
 

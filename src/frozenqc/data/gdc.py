@@ -219,14 +219,22 @@ class DailyWindow:
         return clock >= self.start or clock < self.end
 
 
+def slidePath(slide: RemoteSlide, root: Path) -> Path:
+    """Return where a slide belongs: ``<root>/<project>/<file id>/<file>``.
+
+    This is how gdc-client lays out a project, and how the brain slides are stored.
+    """
+    return root / slide.project / slide.fileId / slide.fileName
+
+
 def isComplete(slide: RemoteSlide, root: Path) -> bool:
     """Return whether a slide has been downloaded in full."""
-    target = root / slide.project / slide.fileName
+    target = slidePath(slide, root)
     return target.is_file() and target.stat().st_size == slide.sizeBytes
 
 
 def collect(slide: RemoteSlide, incoming: Path, root: Path) -> bool:
-    """Check a slide gdc-client has finished and move it to ``<root>/<project>/<file>``.
+    """Check a slide gdc-client has finished and move its folder into the dataset.
 
     gdc-client writes to ``<incoming>/<file id>/`` and gives a file its real name only
     when all of it is there.
@@ -246,10 +254,19 @@ def collect(slide: RemoteSlide, incoming: Path, root: Path) -> bool:
         _logger.warning("%s failed its checksum and is fetched again.", slide.fileName)
         shutil.rmtree(folder)
         return False
-    target = root / slide.project / slide.fileName
+    target = slidePath(slide, root).parent
     target.parent.mkdir(parents=True, exist_ok=True)
-    finished.replace(target)
-    shutil.rmtree(folder, ignore_errors=True)
+    try:
+        if target.exists():
+            finished.replace(target / slide.fileName)
+            shutil.rmtree(folder, ignore_errors=True)
+        else:
+            # The whole folder in one step, so that no half-moved slide is ever seen.
+            folder.replace(target)
+    except OSError as error:
+        # A virus scanner may hold a new file for a moment. It is moved in the next round.
+        _logger.warning("%s could not be moved yet: %s", slide.fileName, error)
+        return False
     return True
 
 
