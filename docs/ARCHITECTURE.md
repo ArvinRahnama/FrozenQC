@@ -1,77 +1,88 @@
 # Model
 
-## Seeing wide and close
+## What the network is told
 
-One network looks at a slide at several zooms, and the answers are combined for every spot.
+A picture alone leaves questions open, so besides the picture the network gets three facts. Each starts without
+effect on the result and can be switched off to measure what it is worth.
 
-| View | Resolution | One view covers | Shows best |
-| --- | ---: | ---: | --- |
-| Close | 0.5 um/px | 0.26 mm | Single ice voids, focus, fine cracks |
-| Middle | 2 um/px | 1 mm | Fields of damage, tears, debris |
-| Wide | 4 um/px | 2 mm | Folds, dye |
-| Widest | 8 um/px | 4 mm | Large folds, dye, staining, large tears |
-
-**Any zoom.** The network is trained on views from 0.25 um/px (a 40x scan) to 8 um/px, with random zooms in
-between, and is told the zoom of each view. A single picture at any of these zooms can be segmented by itself.
-On a slide, zooms finer than the scan allows are left out, so a slide scanned at 2 um/px is still read, from
-the middle and wide views. `multilabel.zooms` chooses the zooms that are combined.
-
-**What a view cannot show is not asked of it.** `configs/taxonomy.yaml` gives the range of zooms in which each
-artifact can be recognised. Outside it the class is unknown in training and has no say on the slide.
-
-## Output
-
-Every view returns 14 independent maps: 13 artifact classes and the individual ice voids. Each has its own
-sigmoid and threshold, so any combination of classes can be present at a pixel.
+| Told | Why | Setting |
+| --- | --- | --- |
+| **Zoom:** microns per pixel | The same texture is an ice void close up and a tear from afar | `zoomConditioning` |
+| **The slide's own colours:** five shades from its palest to its densest tissue | "Too dark" only means something next to the rest of the slide | `slideReference` |
+| **What a wider view saw** at this place | A close view cannot show that it lies inside a fold | `sharedContext` |
 
 ## Structure
 
 ```
-view + zoom -> encoder (EfficientNet-B0) -> U-Net decoder -> 13 artifact maps + void map
-                     ^ zoom scales and shifts      ^
-close, middle and wide answers -> weights per class -> one probability per class and pixel
+picture + distance from the slide's middle shade
+   -> encoder, EfficientNetV2-S -> decoder, U-Net with attention -> 13 artifact maps + void map
+          ^ zoom and shades scale and shift     ^
+          ^ answers of the wider view
+
+8 um view -> 4 um view -> 2 um view -> 0.5 um view      each hears from the one before
+      \__________\___________\____________\-> weights per class -> one probability per class
 ```
 
-The zoom enters twice, at the deepest features and at the decoder's output, and starts without effect.
+22 million parameters, 3.5 times the earlier EfficientNet-B0 model. It was chosen over ConvNeXt-T and
+MiT-B2 because it keeps features at half resolution, which voids of ten pixels need, and was the fastest of the
+three on the 8 GB laptop card.
 
-**Combining the zooms.** For each class a logistic model weighs the answers at the available zooms. Weights
-cannot be negative. They are learned on 2 mm canvases of validation tissue in which artifacts are drawn once
-and then viewed at every zoom, so all views agree on what is there. Separate weights are learned for slides
-that lack the closest zooms.
+Every view returns 14 independent maps: 13 artifact classes and the individual ice voids. Any combination can be
+present at a pixel.
 
-An earlier version fed the frequency of voids into the ice output. It brought no benefit (pilot P2) and was
-removed. The void map is kept because outlining single voids is useful in itself.
+**Any zoom.** Training covers 0.25 um/px (a 40x scan) to 8 um/px with random zooms in between. On a slide, zooms
+finer than the scan allows are left out. `configs/taxonomy.yaml` says at which zooms each artifact can be
+recognised; outside that range it is unknown in training and has no say on the slide.
 
-**What is new and what is not.** Encoder, decoder, zoom conditioning, multi-scale fusion and the loss are all
-known techniques. No claim of novelty rests on them.
+**Combining the zooms.** For each class a logistic model weighs the answers at the available zooms, with weights
+that cannot be negative, learned on test canvases.
 
-## Labels in wide views
+**What is new and what is not.** Encoder, decoder, conditioning, multi-scale context, averaging of weights and
+the losses are all known techniques. No claim of novelty rests on them.
 
-A wide view nearly always contains real folds, tears or ink that nobody has labelled. Calling them absent would
-teach that they are normal. Three checks mark them unknown instead: tissue much darker than the rest of the
-view, clear gaps inside the section, and ink-coloured areas.
+## Training pictures
 
-Two artifacts are also labelled on real tissue, from maps measured beforehand (`frozenqc label-maps`). Ice is
-measured at 1 um/px, because single voids vanish in wide views. Folds are measured on the overview as long,
-narrow, dense strips; anything dark that is not clearly a strip stays unknown.
+Artifacts are drawn once into a canvas four views in size. Three close views are cut from it, and the wide view
+shows the whole of it in its real surroundings. So all views agree on what is there, and the network can learn
+to use one for the other. A quarter of the close views get no wider answer, so it can do without.
 
-## Loss
+**Drawn so that they can be seen.** Staining defects are strong enough to notice. Compression squeezes tissue
+instead of only moving it. If a drawing changed the picture by less than three grey levels, its label is unknown.
 
-Per class, over known pixels only: cross-entropy with square-root inverse-frequency weights (at most 10)
-plus Dice for classes that occur in the batch. Classes are averaged equally. The void map counts half.
+**Labels.** Present, absent or unknown, per class and pixel. Unknown is used where the zoom cannot show the class,
+under opaque material, where the two ice rules disagree, where the source tissue is suspiciously dark, clear or
+ink-coloured, and where an earlier model believes it sees something on the untouched slide. That model can take a
+claim away and never adds one.
+
+**Measured on real tissue.** Ice at 1 um/px, and folds as long, narrow, dense strips (`frozenqc label-maps`). 30% of
+the wider canvases are placed on measured folds, and 12% where the earlier model saw a fold in tissue that is not even
+dark.
+
+**Heavily damaged slides.** 59 slides on which nothing can be drawn join with what is measured on them.
+
+## Learning
+
+* Cross-entropy with square-root inverse-frequency weights, plus an overlap term, over known pixels only.
+* The overlap term weighs misses against false marks per class (`missWeights`): misses cost more for folds, tears
+  and compression, false marks for fragmentation and single voids.
+* How often each artifact is drawn follows how hard it is (`drawWeights`).
+* A running average of the network is kept. It is scored, saved, and gives the wide answers during training.
+* Where nothing is labelled, the network is asked for the same answer as that average when the colours are changed a
+  little. This teaches steadiness, not facts.
 
 ## Whole slides
 
 1. The section is found at 8 um/px from any trace of material above glass, so tissue thinned to a lace by
-   ice stays in. Ink is included and a 100 um margin kept, so marked areas and debris at the edge are examined.
-2. Wide and middle views run first and are kept as small maps. The close view then walks the slide row by row
-   and each finished row is combined with them. Tiles overlap by 25%.
-3. Masks are written at 2 um/px by default. Regions under 400 um2 are dropped, except voids. Classes that
-   describe the tissue are cut to the tissue, and withdrawn where ink or debris covers it.
-4. Each mask pixel maps to slide coordinates by one factor, stored in `summary.json`.
+   ice stays in. Ink is included and a 100 um margin kept.
+2. Views run from the widest to the closest, each hearing from the one before. The closest walks the slide row by
+   row, and finished rows are combined with the wide answers.
+3. Statements about tissue under ink or debris are withdrawn. Findings of impossible size are dropped, and small folds
+   have to be long and narrow (`shapes.py`).
+4. Masks are written at 2 um/px by default. Each mask pixel maps to slide coordinates by one factor, stored in
+   `summary.json`.
 
 ## Uncertainty
 
 The uncertainty map is the largest binary entropy of the combined probabilities; pixels above `reviewEntropy`
 are counted as needing manual review. It is calibrated on drawn artifacts and does not capture what the
-network has never seen. An ensemble over seeds is planned for the final comparison.
+network has never seen.

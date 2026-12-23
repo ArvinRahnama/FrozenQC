@@ -187,7 +187,8 @@ class CanvasDataset:
             if inner == self._viewPx:
                 around = small
             else:
-                around = self._reader.read(slide, x / native, y / native, self._viewPx, mpp * widening)
+                # Straight from the slide a picture may be read-only.
+                around = self._reader.read(slide, x / native, y / native, self._viewPx, mpp * widening).copy()
                 edge = (self._viewPx - inner) // 2
                 around[edge : edge + inner, edge : edge + inner] = small
         reference = labels.references.get(slide)

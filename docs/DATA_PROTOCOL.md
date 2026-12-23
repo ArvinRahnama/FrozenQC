@@ -16,7 +16,7 @@ project on 23 December 2026 and compared byte for byte. Other folders can be add
 | `assisted` | Automated reading | weakly | no |
 | `synthetic` | Drawn into real tissue by the program | yes | no |
 | `rule` | Output of an image rule | yes | no |
-| `model` | Another model's prediction | no | no |
+| `model` | Another model's prediction | only to withdraw a claim | no |
 
 The multi-label model is trained on `synthetic` labels and, for ice and folds, also on `rule` labels measured on
 real tissue. The 57 inherited
