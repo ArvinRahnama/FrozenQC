@@ -67,7 +67,7 @@ plus Dice for classes that occur in the batch. Classes are averaged equally. The
 2. Wide and middle views run first and are kept as small maps. The close view then walks the slide row by row
    and each finished row is combined with them. Tiles overlap by 25%.
 3. Masks are written at 2 um/px by default. Regions under 400 um2 are dropped, except voids. Classes that
-   describe the tissue are cut to the tissue.
+   describe the tissue are cut to the tissue, and withdrawn where ink or debris covers it.
 4. Each mask pixel maps to slide coordinates by one factor, stored in `summary.json`.
 
 ## Uncertainty

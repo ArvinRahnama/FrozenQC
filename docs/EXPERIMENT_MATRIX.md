@@ -122,6 +122,48 @@ also learned from real tissue: `foldmaps.py` measures long, narrow strips at lea
 tissue on both sides. Of 20 such strips looked at, about 16 were convincing folds or wrinkles, judged by eye and
 not by a pathologist. It found 894 strips on 253 slides of the training and validation patients.
 
+### P6. Do folds measured on real slides teach the model real folds?
+
+The model of P5 trained for 8 more epochs with measured folds as labels, more wide views placed on them, no say
+for the closest view on folds, and 4 um/px added. Run `...voidZoom_1bf7dc6a1d`, one seed.
+
+| Slide | GrandQC's folds found, P5 | Now | Our folds that lie inside GrandQC's |
+| --- | ---: | ---: | ---: |
+| TCGA-15-1446 (validation) | 0.8% | 34% | 73% |
+| TCGA-26-6174 (validation) | 0.0% | 19% | 95% |
+| TCGA-76-6285 (held-out site) | 0.0% | 5% | 83% |
+
+**Result: yes.** On all three slides the dark strips are now outlined closely. The low share of GrandQC's folds is
+mostly GrandQC's doing: it marks square blocks around the strips. That is a judgement by eye.
+
+Eight more slides were drawn at random from the two development test arms and all of them were looked at. Fold
+masks follow dark strips on those that have them. On TCGA-76-4934 the model marked a blurred area ending in a
+straight line, which proved to be a scanner stripe out of focus: the picture is half as sharp on that side.
+
+Mistakes seen: black ink was also called a fold (fixed: nothing is said about tissue under opaque material any
+more), and some dark section edges are marked as folds without clearly being folded.
+
+Drawn and measured artifacts on 50 canvases from 50 validation patients, each scored with weights learned without
+them:
+
+| Views | Mean Dice, 13 classes |
+| --- | ---: |
+| Close only | 0.602 |
+| 2 um/px only | 0.646 |
+| 4 um/px only | 0.470 |
+| 8 um/px only | 0.104 |
+| Combined | **0.751** |
+
+Weak classes: staining defect 0.16, compression 0.40, fold 0.61, fragmentation 0.67. The widest view adds almost
+nothing here and may not be worth keeping.
+
+On the graded tiles the model is no better than before (ice recall 0.75, precision 0.67). They show the closest
+view alone and are too noisy to rank models (P1).
+
+**The lesson of P1 to P6:** artifacts measured on real tissue transfer to real slides (ice, folds). Drawn ones do
+so only sometimes (focus did, folds did not). Every class trained on drawings alone has to be checked on real
+examples before it is trusted.
+
 ## Planned
 
 Priority 1 comes first. "Blocked by" is what has to exist before the result would mean anything.

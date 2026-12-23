@@ -7,18 +7,38 @@ Newest first. Update this file at the end of every working session.
 | | |
 | --- | --- |
 | Branch | `research/multilabel-frozenqc` |
-| Works | Slides by address, locked split, multi-label training, whole-slide masks, annotation page, scoring against human labels |
-| Usable today | Ice masks as a first draft for a person to correct |
-| Not usable | Folds: real ones are missed. Other classes trained on drawn artifacts are unverified |
-| Blocks everything else | **No human annotations** |
+| Best model | `checkpoints/multilabel/unet-timm-efficientnet-b0-voidZoom_1bf7dc6a1d`, on this machine only |
+| Works | Any zoom from 0.25 to 8 um/px, one mask per artifact, annotation page, scoring against human labels |
+| Usable today | Ice and fold masks as a first draft for a person to correct |
+| Not verified | Classes learned from drawings only; see `KNOWN_LIMITATIONS.md` |
+| Running | Nightly download of 150 slides from ten organs, 00:00 to 05:00, Windows task "FrozenQC NIH download" |
+| Blocks any accuracy claim | **No human annotations** |
+
+## When the download is complete
+
+`logs/gdc-download.log` then says "150 of 150 slides". Run in this order:
+
+```bash
+frozenqc split-extend --hold-out TCGA-STAD TCGA-THCA TCGA-OV
+frozenqc mine
+frozenqc label-maps
+frozenqc --set multilabel.initFrom=checkpoints/multilabel/<best model>/best.pt train
+```
 
 ## Decisions needed
 
 1. Who annotates, and is that person a pathologist?
 2. May drawn artifacts train the model in this paper, given the later paper on synthetic generation?
-3. Which organs to download, and how much disk to use?
 
 ## Log
+
+### 23 December 2026, afternoon
+
+* Copied the 1,097 slides into `dataset/` and compared them byte for byte.
+* One network for every zoom, with close and wide views combined per artifact (P5). Real folds turned out to be
+  visible in wide views only.
+* Folds are now measured on real slides and learned from them. Real folds are found for the first time (P6).
+* Loader processes replaced by threads: a run needs under 10 GB instead of 19 and leaves the machine usable.
 
 ### 23 December 2026, later
 

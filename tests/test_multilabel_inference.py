@@ -27,6 +27,7 @@ from frozenqc.multilabel.fusion import (
 from frozenqc.multilabel.infer import (
     OutputGrid,
     SlideSegmenter,
+    clearBeneathOpaque,
     removeSmallRegions,
     sampleRows,
     sectionOf,
@@ -189,6 +190,13 @@ def test_tilesCoverEverythingAndEndAtTheEdge() -> None:
         for start in starts:
             covered[start : start + 256] = True
         assert covered.all() and max(starts[-1] + 256, extent) == max(extent, 256)
+
+
+def test_nothingIsSaidAboutTissueUnderInk() -> None:
+    ink, spot = (bit(CHANNEL_NAMES.index(name)) for name in ("markingDye", "darkSpot"))
+    bits = np.array([[bit(FOLD) | ink, bit(FOLD) | bit(FOCUS), ink | spot | bit(FOCUS), bit(TEAR)]], dtype=np.uint16)
+    clearBeneathOpaque(bits)
+    assert bits.tolist() == [[ink, bit(FOLD) | bit(FOCUS), ink | spot | bit(FOCUS), bit(TEAR)]]
 
 
 def test_smallRegionsGoButVoidsStay() -> None:

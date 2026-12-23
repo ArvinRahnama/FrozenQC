@@ -4,11 +4,11 @@ Ordered by how much they restrict what may be claimed.
 
 1. **There is no human ground truth.** No person has drawn a mask on these slides. Until that changes,
    no accuracy on real artifacts can be reported for this model, the baseline or any rule.
-2. **The model misses real folds.** It scores 0.89 Dice on drawn folds and found none of the real ones on
-   three slides checked by eye (pilot P3). The other classes trained only on drawn artifacts must be
-   assumed to fail the same way until shown otherwise. Ice is different, because its labels are measured
-   on real tissue.
-3. **Training relies on drawn artifacts.** For 12 of the 13 classes, drawn artifacts are the only
+2. **Most classes are unverified on real artifacts.** Ice and folds are learned from real tissue and follow what
+   can be seen, judged by eye on about a dozen slides. Focus was confirmed on one. The other ten classes were
+   learned from drawings, and folds learned that way failed completely (pilots P3 and P5). Staining defects and
+   compression are weak even on drawings.
+3. **Training relies on drawn artifacts.** For 11 of the 13 classes, drawn artifacts are the only
    positive examples. The project brief reserves physics-informed synthetic generation for a later
    paper, so the two papers currently depend on the same generators. Decide this before writing.
 4. **One organ.** All 1,097 slides are glioblastoma. "Multi-organ" describes the goal, not the data.

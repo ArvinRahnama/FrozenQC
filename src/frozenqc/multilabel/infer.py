@@ -53,6 +53,9 @@ _WIDE_MAP_MPP = 4.0
 # so this is bounded by memory, not by cores.
 CLASS_THREADS = 3
 SECTION_ONLY = sum(bit(item.id) for item in CLASSES if item.layer != "above") | bit(VOID_CHANNEL)
+# Opaque artifacts, and what cannot be judged beneath them.
+OPAQUE = sum(bit(item.id) for item in CLASSES if item.hides)
+BENEATH = sum(bit(item.id) for item in CLASSES if item.layer == "section" and not item.hides) | bit(VOID_CHANNEL)
 
 
 @dataclass(frozen=True, slots=True)
@@ -314,6 +317,7 @@ class SlideSegmenter:
 
         count += self._walk(handle, zooms[0], grid, examined, combine)
         bits[~section] &= ~np.uint16(SECTION_ONLY)
+        clearBeneathOpaque(bits)
         bits[~examined] = 0
         entropy[~examined] = 0
         cleaned = removeSmallRegions(bits, self._settings.minRegionMicrons2 / grid.mpp**2)
@@ -450,6 +454,15 @@ def sampleRows(
     fy, fx = fy.to(device).view(1, -1, 1), fx.to(device).view(1, 1, -1)
     lines = strip[:, y0] * (1 - fy) + strip[:, y1] * fy
     return lines[:, :, x0] * (1 - fx) + lines[:, :, x1] * fx
+
+
+def clearBeneathOpaque(bits: np.ndarray) -> None:
+    """Withdraw, in place, every statement about tissue that ink or debris covers.
+
+    The network is taught that nothing is known there, so what it says there means
+    nothing. Left in, black ink was reported as a fold as well.
+    """
+    bits[(bits & np.uint16(OPAQUE)) != 0] &= ~np.uint16(BENEATH)
 
 
 def removeSmallRegions(bits: np.ndarray, minPixels: float) -> np.ndarray:
