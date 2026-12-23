@@ -11,11 +11,9 @@ from frozenqc.artifactseg.synthetic import DEFAULT_CLASS_WEIGHTS, CompositionPol
 from frozenqc.multilabel.drawn import OverlapFoldGenerator
 from frozenqc.multilabel.icemaps import AGREED, DISPUTED
 from frozenqc.multilabel.targets import (
-    ALL_BITS,
     ICE_BIT,
     SECTION_BITS,
     VOID_BIT,
-    MultiLabelAugmenter,
     MultiLabelCompositor,
     suspectBits,
 )
@@ -109,18 +107,6 @@ def test_aTearLeavesNoTissueToBeDamaged() -> None:
     unknown = np.zeros_like(present)
     compositor()._mark("tear", np.ones((4, 4), bool), present, unknown)
     assert (present == bitsOf("tear")).all() and not unknown.any()
-
-
-def test_augmentationMarksPixelsFromOutsideAsUnknown(tissue: np.ndarray) -> None:
-    from frozenqc.artifactseg.augment import AugmentationPolicy
-
-    policy = AugmentationPolicy(flip=False, quarterTurns=False, rotationDegrees=12, scaleJitter=0.0,
-                                brightnessJitter=0, contrastJitter=0, stainJitter=0, probability=1.0)
-    targets = np.zeros((SIZE, SIZE, 2), dtype=np.uint16)
-    targets[..., 0] = ICE_BIT
-    _, moved = MultiLabelAugmenter(policy).apply(tissue, targets, np.random.default_rng(3))
-    outside = moved[..., 1] == ALL_BITS
-    assert outside.any() and (moved[..., 0][~outside] == ICE_BIT).all() and not moved[..., 0][outside].any()
 
 
 def test_whatAViewCannotShowIsUnknownNotAbsent(tissue: np.ndarray) -> None:
@@ -228,3 +214,78 @@ def test_labelMapsAreReadAtTheRightPlaceAtAnyZoom(tmp_path) -> None:
             inside = [max(400, left), max(320, top), min(720, left + side * mpp), min(480, top + side * mpp)]
             assert np.allclose(box, inside, atol=mpp + 0.6)
     assert not store.crop("S", -5000, -5000, 50, 1.0).any()
+
+
+def test_whatCannotBeSeenIsNotAskedFor(tissue: np.ndarray) -> None:
+    maker = compositor()
+    before = np.full((64, 64, 3), 150, np.uint8)
+    mask = np.ones((64, 64), bool)
+    after = before.copy()
+    after[:, 32:] = 120
+    faint = maker._faint("stainDefect", before, after, mask, 2.0)
+    assert (faint[:, :20] == bitsOf("stainDefect")).all() and not faint[:, 44:].any()
+
+
+def test_anEarlierModelCanOnlyTakeClaimsAway(tissue: np.ndarray) -> None:
+    maker = compositor()
+    doubt = np.zeros((SIZE, SIZE), dtype=np.uint16)
+    doubt[:100] = bitsOf("tear", "fold")
+    plain = MultiLabelCompositor(CompositionPolicy({"fold": 1.0}, 1, 1, 1.0), CleanTileScreen(), VoidParameters())
+    targets = plain.compose(tissue, 2.0, np.random.default_rng(0), doubt=doubt).targets
+    assert (targets[:100, :, 1] & bitsOf("tear")).all() and not (targets[120:, :, 1] & bitsOf("tear")).any()
+    # Folds are measured, so the earlier model has no say there; and it never adds a label.
+    assert not (targets[:100, :, 1] & bitsOf("fold")).any() and not targets[..., 0].any()
+    wild = maker.compose(tissue, 2.0, np.random.default_rng(0), untouched=True)
+    assert wild.drawn == () and (wild.targets[..., 1] & bitsOf("tear", "stainDefect") != 0).all()
+
+
+def test_requiredArtifactsAreDrawn(tissue: np.ndarray) -> None:
+    tile = compositor().compose(tissue, 1.0, np.random.default_rng(0), require=("tear", "chatter"))
+    assert set(tile.drawn) == {"tear", "chatter"}
+
+
+def test_squeezedTissueIsDenserOnlyInItsBandAndNothingIsMirrored(tissue: np.ndarray) -> None:
+    from frozenqc.multilabel.drawn import SqueezeGenerator
+
+    dots = tissue.copy()
+    for x in range(8, SIZE, 16):
+        for y in range(8, SIZE, 16):
+            cv2.circle(dots, (x, y), 2, (60, 30, 90), -1)
+    whole = np.ones((SIZE, SIZE), bool)
+    for seed in range(8):
+        image, mask, _ = SqueezeGenerator(1.0).draw(dots, whole, np.random.default_rng(seed))
+        dark = image[..., 0] < 110
+        assert dark[mask].mean() > 1.15 * dark[~mask].mean()
+        # The border keeps its own tissue, give or take what the wobble moves.
+        assert np.abs(image[:3].astype(int) - dots[:3]).mean() < 45
+
+
+def test_drawnStainDefectsAreStrongEnoughToSee(tissue: np.ndarray) -> None:
+    from frozenqc.multilabel.drawn import VisibleStainDefectGenerator
+
+    for seed in range(20):
+        image, mask, _ = VisibleStainDefectGenerator(2.0).draw(
+            tissue, np.ones((SIZE, SIZE), bool), np.random.default_rng(seed)
+        )
+        core = cv2.erode(mask.astype(np.uint8), np.ones((41, 41), np.uint8)) > 0
+        if core.any():
+            assert np.abs(image[core].astype(int) - tissue[core]).mean() > 6
+
+
+def test_fastShapeOperationsGiveTheSameLabels() -> None:
+    from frozenqc.artifactseg.cleanpool import measureVacuolation
+    from frozenqc.multilabel.morphology import closeDisc, openDisc
+    from frozenqc.multilabel.targets import sparseTissue
+
+    rng = np.random.default_rng(0)
+    noise = cv2.GaussianBlur(rng.normal(0, 1, (700, 700)).astype(np.float32), (0, 0), 6)
+    mask = noise > -0.02
+    for side in (5, 21, 61):
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (side, side))
+        for ours, operation in ((closeDisc, cv2.MORPH_CLOSE), (openDisc, cv2.MORPH_OPEN)):
+            theirs = cv2.morphologyEx(mask.astype(np.uint8), operation, kernel) > 0
+            assert (ours(mask, side) != theirs).mean() < 0.02
+    for mpp in (0.5, 1.0):
+        original = measureVacuolation(mask, mpp, CleanTileScreen())
+        damaged, uncertain = sparseTissue(mask, mpp, CleanTileScreen())
+        assert (damaged != original.damaged).mean() < 0.02 and (uncertain != original.uncertain).mean() < 0.02

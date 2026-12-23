@@ -53,7 +53,7 @@ class LabelMapStore:
             if path in _recent:
                 _recent.move_to_end(path)
                 return _recent[path]
-        labels = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+        labels = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
         if labels is None:
             raise FileNotFoundError(path)
         labels.setflags(write=False)

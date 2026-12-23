@@ -32,7 +32,10 @@ from frozenqc.artifactseg.tiling import cosineWindow
 from frozenqc.artifactseg.training import standardise
 from frozenqc.config.models import MultiLabelConfig, TissueConfig
 from frozenqc.core.exceptions import InvalidSlideError
-from frozenqc.multilabel.fusion import LOGIT_LIMIT, Fusion, packLogits, unpackLogits, zoomKey
+from frozenqc.multilabel.context import LOGIT_LIMIT, WIDE_MAP_MPP, contextFor, noContext
+from frozenqc.multilabel.fusion import Fusion, packLogits, unpackLogits, zoomKey
+from frozenqc.multilabel.reference import measureReference
+from frozenqc.multilabel.shapes import removeImplausible
 from frozenqc.multilabel.taxonomy import CLASSES, TARGET_COUNT, VOID_CHANNEL, bit
 from frozenqc.multilabel.views import MAX_ENLARGEMENT, readView
 from frozenqc.preprocessing.factory import TissueDetectorFactory
@@ -47,11 +50,6 @@ _MIN_TRACE = 6.0
 _JOIN_MICRONS = 40.0
 _CLOSE_MICRONS = 160.0
 _MIN_SECTION_MICRONS2 = 100_000.0
-# Wide answers are kept no finer than this. The closest view supplies the detail.
-_WIDE_MAP_MPP = 4.0
-# Classes processed side by side. Each needs a label image of four bytes per pixel,
-# so this is bounded by memory, not by cores.
-CLASS_THREADS = 3
 SECTION_ONLY = sum(bit(item.id) for item in CLASSES if item.layer != "above") | bit(VOID_CHANNEL)
 # Opaque artifacts, and what cannot be judged beneath them.
 OPAQUE = sum(bit(item.id) for item in CLASSES if item.hides)
@@ -151,6 +149,19 @@ def sectionOf(overview: np.ndarray, mpp: float, stained: np.ndarray) -> np.ndarr
     return cv2.morphologyEx(material, cv2.MORPH_CLOSE, _ellipse(_CLOSE_MICRONS, mpp)).astype(bool)
 
 
+class PackedAnswers:
+    """Answers kept in one byte each, unpacked only where they are looked at."""
+
+    def __init__(self, packed: torch.Tensor) -> None:
+        self._packed = packed
+        self.shape = packed.shape
+        self.device = packed.device
+
+    def __getitem__(self, place: tuple[slice, ...]) -> torch.Tensor:
+        """Return part of the answers as logits."""
+        return unpackLogits(self._packed[place])
+
+
 class RowBlender:
     """Blends overlapping tiles and hands over finished rows, holding one tile height."""
 
@@ -236,11 +247,24 @@ class SlideSegmenter:
         self._bits = (1 << torch.arange(TARGET_COUNT, device=device, dtype=torch.int32)).view(-1, 1, 1)
 
     @torch.no_grad()
-    def logits(self, images: torch.Tensor, mpp: float) -> torch.Tensor:
-        """Return ``(B, 14, H, W)`` logits for ``uint8`` views at one zoom."""
+    def logits(
+        self, images: torch.Tensor, mpp: float, reference: np.ndarray, context: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        """Return ``(B, 14, H, W)`` logits for ``uint8`` views at one zoom.
+
+        Args:
+            images: The views.
+            mpp: Their microns per pixel.
+            reference: The five shades of the slide they are from.
+            context: What a wider view said about each, if there was one.
+        """
+        count = images.shape[0]
+        shades = torch.from_numpy(reference).to(self._device).float()[None].expand(count, -1, -1) / 255.0
+        if context is None:
+            context = noContext(count, images.shape[1], self._device)
         with torch.autocast(self._device, enabled=self._device == "cuda"):
-            zooms = torch.full((images.shape[0],), mpp, device=self._device)
-            return self._network(standardise(images, self._device), zooms).float()
+            zooms = torch.full((count,), mpp, device=self._device)
+            return self._network(standardise(images, self._device), zooms, shades, context).float()
 
     def segmentTile(self, rgb: np.ndarray, mpp: float) -> np.ndarray:
         """Return the packed masks of one picture taken at any zoom.
@@ -249,7 +273,8 @@ class SlideSegmenter:
         """
         nearest = min(self._single, key=lambda zoom: abs(np.log2(zoom / mpp)))
         thresholds = torch.as_tensor(self._single[nearest][0], device=self._device).float()
-        found = torch.sigmoid(self.logits(torch.from_numpy(rgb)[None], mpp)[0]) >= thresholds.view(-1, 1, 1)
+        logits = self.logits(torch.from_numpy(rgb)[None], mpp, measureReference(rgb))[0]
+        found = torch.sigmoid(logits) >= thresholds.view(-1, 1, 1)
         return (found.int() * self._bits).sum(0).cpu().numpy().astype(np.uint16)
 
     @property
@@ -269,8 +294,13 @@ class SlideSegmenter:
         return zooms
 
     @torch.no_grad()
-    def run(self, handle: SlideHandle) -> SlideMaps:
+    def run(self, handle: SlideHandle, closest: float = 0.0) -> SlideMaps:
         """Segment one slide.
+
+        Args:
+            handle: The open slide.
+            closest: Leave out views closer than this many um per pixel. Wide views
+                alone take a few seconds.
 
         Raises:
             InvalidSlideError: If the slide reports no resolution or is scanned too
@@ -281,15 +311,16 @@ class SlideSegmenter:
         if resolved is None:
             raise InvalidSlideError("The slide reports neither resolution nor magnification.")
         native = resolved[0]
-        zooms = self.usableZooms(native)
+        zooms = self.usableZooms(max(native, closest * MAX_ENLARGEMENT))
         fusion = self._fusions[zoomKey(zooms)]
         grid = self._grid(handle, max(self._settings.outputMpp, zooms[0]), native)
-        section, examined = self._tissue(handle, grid)
+        section, examined, reference = self._tissue(handle, grid)
         count = 0
-        wide = []
-        for zoom in zooms[1:]:
-            wideMap, tiles = self._wide(handle, zoom, grid, examined)
-            wide.append(wideMap)
+        wide: list[tuple[OutputGrid, torch.Tensor]] = []
+        # From the widest view inwards, so that each can tell the next what it saw.
+        for zoom in reversed(zooms[1:]):
+            wideMap, tiles = self._wide(handle, zoom, grid, examined, reference, wide[0] if wide else None)
+            wide.insert(0, wideMap)
             count += tiles
 
         bits = np.zeros((grid.height, grid.width), dtype=np.uint16)
@@ -315,12 +346,12 @@ class SlideSegmenter:
             if maps is not None:
                 maps[:, rows] = (values * seen * 255).byte().cpu().numpy()
 
-        count += self._walk(handle, zooms[0], grid, examined, combine)
+        count += self._walk(handle, zooms[0], grid, examined, combine, reference, wide[0] if wide else None)
         bits[~section] &= ~np.uint16(SECTION_ONLY)
         clearBeneathOpaque(bits)
         bits[~examined] = 0
         entropy[~examined] = 0
-        cleaned = removeSmallRegions(bits, self._settings.minRegionMicrons2 / grid.mpp**2)
+        cleaned = removeImplausible(bits, grid.mpp)
         return SlideMaps(
             grid, cleaned, entropy, examined, section, zooms, count, time.time() - started, maps
         )
@@ -333,10 +364,16 @@ class SlideSegmenter:
         return OutputGrid(int(np.ceil(width / scale)), int(np.ceil(height / scale)), scale, native)
 
     def _wide(
-        self, handle: SlideHandle, zoom: float, output: OutputGrid, examined: np.ndarray
+        self,
+        handle: SlideHandle,
+        zoom: float,
+        output: OutputGrid,
+        examined: np.ndarray,
+        reference: np.ndarray,
+        wider: tuple[OutputGrid, torch.Tensor] | None,
     ) -> tuple[tuple[OutputGrid, torch.Tensor], int]:
         """Return the answers at a wide zoom as a small map, and the views it took."""
-        grid = self._grid(handle, max(_WIDE_MAP_MPP, zoom), output.nativeMpp)
+        grid = self._grid(handle, max(WIDE_MAP_MPP, zoom), output.nativeMpp)
         # Unseen places say "nothing here", which is what empty glass is.
         result = torch.full((TARGET_COUNT, grid.height, grid.width), -127, dtype=torch.int8)
 
@@ -345,7 +382,7 @@ class SlideSegmenter:
             result[:, top : top + values.shape[1]] = packed.cpu()
 
         wanted = self._transfer(examined, output, grid)
-        return (grid, result), self._walk(handle, zoom, grid, wanted, keep)
+        return (grid, result), self._walk(handle, zoom, grid, wanted, keep, reference, wider)
 
     @staticmethod
     def _transfer(mask: np.ndarray, source: OutputGrid, target: OutputGrid) -> np.ndarray:
@@ -362,6 +399,8 @@ class SlideSegmenter:
         grid: OutputGrid,
         wanted: np.ndarray,
         sink: Callable[[int, torch.Tensor, torch.Tensor], None],
+        reference: np.ndarray,
+        wider: tuple[OutputGrid, torch.Tensor] | None,
     ) -> int:
         """Run the network over the wanted area at one zoom and return the number of views."""
         factor = max(1, int(round(grid.mpp / zoom)))
@@ -383,14 +422,26 @@ class SlideSegmenter:
         ]
         count = 0
         for y, xs, images in self._read(handle, zoom, grid, rows):
-            logits = self.logits(images, zoom).clamp(-LOGIT_LIMIT, LOGIT_LIMIT)
+            context = None
+            if wider is not None:
+                source, said = wider
+                ratio = grid.scale / source.scale
+                context = torch.stack(
+                    [
+                        contextFor(PackedAnswers(said), y * ratio, x * ratio, cell * ratio, self._tileSize)
+                        for x in xs
+                    ]
+                ).to(self._device)
+            logits = self.logits(images, zoom, reference, context).clamp(-LOGIT_LIMIT, LOGIT_LIMIT)
             blender.add(y, xs, functional.avg_pool2d(logits, factor) if factor > 1 else logits)
             count += len(xs)
         blender.finish()
         return count
 
-    def _tissue(self, handle: SlideHandle, grid: OutputGrid) -> tuple[np.ndarray, np.ndarray]:
-        """Return the section and the wider area to examine, on the output grid.
+    def _tissue(
+        self, handle: SlideHandle, grid: OutputGrid
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Return the section, the wider area to examine, and the slide's own shades.
 
         Ordinary tissue detection leaves out ink and drops tissue so vacuolated that
         little stain is left, which are the parts of a slide with most to find.
@@ -408,6 +459,7 @@ class SlideSegmenter:
         return (
             self._transfer(section, source, grid).astype(bool),
             self._transfer(wide, source, grid).astype(bool),
+            measureReference(overview),
         )
 
     def _read(
@@ -463,28 +515,3 @@ def clearBeneathOpaque(bits: np.ndarray) -> None:
     nothing. Left in, black ink was reported as a fold as well.
     """
     bits[(bits & np.uint16(OPAQUE)) != 0] &= ~np.uint16(BENEATH)
-
-
-def removeSmallRegions(bits: np.ndarray, minPixels: float) -> np.ndarray:
-    """Drop connected regions below an area from every artifact class.
-
-    Ice voids are left alone: they are small by definition.
-    """
-    if minPixels <= 1:
-        return bits.copy()
-
-    def smallOnes(channel: int) -> np.ndarray | None:
-        mask = (bits & np.uint16(bit(channel))) != 0
-        if not mask.any():
-            return None
-        _, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
-        small = stats[:, cv2.CC_STAT_AREA] < minPixels
-        small[0] = False
-        return small[labels] if small.any() else None
-
-    result = bits.copy()
-    with ThreadPoolExecutor(CLASS_THREADS) as pool:
-        for item, small in zip(CLASSES, pool.map(smallOnes, range(len(CLASSES))), strict=True):
-            if small is not None:
-                result[small] &= ~np.uint16(bit(item.id))
-    return result

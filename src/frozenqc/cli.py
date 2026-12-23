@@ -53,6 +53,10 @@ def _parser() -> argparse.ArgumentParser:
     maps = add("label-maps", _labelMaps, "Measure ice damage and folds on whole slides, as labels for wide views.")
     maps.add_argument("--per-patient", type=int, default=1, help="slides per patient measured for ice")
     maps.add_argument("--workers", type=int, default=10)
+    doubt = add("doubt-maps", _doubtMaps, "Let a model mark where untouched training slides may hold unlabelled artifacts.")
+    doubt.add_argument("--model", type=Path, required=True)
+    doubt.add_argument("--limit", type=int)
+    add("test-canvases", _testCanvases, "Build the balanced test canvases and count who shows what.")
     fit = add("train", _train, "Fit the multi-label model.")
     fit.add_argument("--resume", action="store_true")
     test = add("evaluate", _evaluate, "Score a model on real tiles.")
@@ -175,12 +179,14 @@ def _labelMaps(config: AppConfig, args: argparse.Namespace) -> None:
     from frozenqc.data.splits import loadSplit
     from frozenqc.multilabel.foldmaps import FoldParameters, measureSlideFolds
     from frozenqc.multilabel.icemaps import measureSlide
-    from frozenqc.multilabel.train import buildFoldMaps, buildIceMaps
+    from frozenqc.multilabel.train import buildFoldMaps, buildIceMaps, wildSlides
+    from frozenqc.wsi.magnification import nativeMppOf
     from frozenqc.wsi.reader import OpenSlideReader
 
     split = loadSplit()
     pool = buildCleanPoolStore(config)
     mined = set(pool.slideIdsWithTiles())
+    wild = wildSlides(config, split)
     screen = screenOf(config.artifactSeg)
     ice, folds = buildIceMaps(config), buildFoldMaps(config)
     jobs = []
@@ -192,15 +198,17 @@ def _labelMaps(config: AppConfig, args: argparse.Namespace) -> None:
                 # Folds take a tenth of a second and ice half a minute.
                 jobs += [("folds", s) for s in slides if not folds.has(s.slideId)]
                 jobs += [("ice", s) for s in slides[: args.per_patient] if not ice.has(s.slideId)]
+    # Slides too damaged to draw into are never mined, but what they show is measured.
+    jobs += [(kind, slide) for slide in wild for kind, store in (("folds", folds), ("ice", ice)) if not store.has(slide.slideId)]
     jobs.sort(key=lambda job: job[0] != "folds")
     print(f"{len(jobs)} maps to measure", flush=True)
     cv2.setNumThreads(1)
 
     def measure(job) -> str | None:
         kind, slide = job
-        native = float(pool.load(slide.slideId)["nativeMpp"])
         try:
             with OpenSlideReader().open(slide.slidePath) as handle:
+                native = nativeMppOf(handle.metadata)[0]
                 if kind == "folds":
                     folds.write(slide.slideId, measureSlideFolds(handle, native, FoldParameters()))
                 else:
@@ -216,6 +224,63 @@ def _labelMaps(config: AppConfig, args: argparse.Namespace) -> None:
                 print("failed:", problem, flush=True)
             if number % 50 == 0 or number == len(jobs):
                 print(f"{number}/{len(jobs)} after {(time.time() - started) / 60:.1f} min", flush=True)
+
+
+def _doubtMaps(config: AppConfig, args: argparse.Namespace) -> None:
+    from frozenqc.data.slides import indexSlides
+    from frozenqc.data.splits import loadSplit
+    from frozenqc.multilabel.doubt import CLOSEST, MAP_MPP
+    from frozenqc.multilabel.train import buildDoubtMaps, buildFoldMaps, buildIceMaps
+    from frozenqc.wsi.reader import OpenSlideReader
+
+    config = dataclasses.replace(config, multilabel=dataclasses.replace(config.multilabel, outputMpp=MAP_MPP))
+    segmenter, _ = _segmenter(config, args.model)
+    split = loadSplit()
+    folds, ice, doubts = buildFoldMaps(config), buildIceMaps(config), buildDoubtMaps(config)
+    slides = [
+        slide
+        for arm in ("validation", "train")
+        for patient in indexSlides(config.paths.slideRoots).patients
+        if patient.patientId in split.patients(arm)
+        for slide in patient.slides
+        if folds.has(slide.slideId)
+    ]
+    # The slides measured for ice come first: they are used in every wide view.
+    slides.sort(key=lambda slide: not ice.has(slide.slideId))
+    todo = [slide for slide in slides[: args.limit] if not doubts.has(slide.slideId)]
+    print(f"{len(todo)} slides to look at", flush=True)
+    started = time.time()
+    for number, slide in enumerate(todo, 1):
+        try:
+            with OpenSlideReader().open(slide.slidePath) as handle:
+                doubts.write(slide.slideId, segmenter.run(handle, closest=CLOSEST).bits)
+        except ResearchPlatformError as error:
+            _logger.warning("%s: %s", slide.slideId, error)
+        if number % 25 == 0 or number == len(todo):
+            print(f"{number}/{len(todo)} after {(time.time() - started) / 60:.1f} min", flush=True)
+
+
+def _testCanvases(config: AppConfig, args: argparse.Namespace) -> None:
+    import cv2
+
+    from frozenqc.data.splits import loadSplit
+    from frozenqc.multilabel.dataset import ThreadedLoader
+    from frozenqc.multilabel.taxonomy import CLASSES, bit
+    from frozenqc.multilabel.train import testCanvases
+
+    cv2.setNumThreads(1)
+    canvases = testCanvases(config, loadSplit())
+    started = time.time()
+    shown: dict[str, set[str]] = {item.name: set() for item in CLASSES}
+    for number, canvas in enumerate(ThreadedLoader(canvases, 1, 4, join=lambda items: items[0], ahead=2), 1):
+        present = canvas.targets[::4, ::4, 0]
+        for item in CLASSES:
+            # A thousandth of the canvas is about 4,000 um2.
+            if ((present & bit(item.id)) != 0).mean() > 0.001:
+                shown[item.name].add(canvas.patientId)
+        if number % 16 == 0 or number == len(canvases):
+            print(f"{number}/{len(canvases)} after {(time.time() - started) / 60:.1f} min", flush=True)
+    print("patients showing each artifact:", {name: len(patients) for name, patients in shown.items()})
 
 
 def _train(config: AppConfig, args: argparse.Namespace) -> None:

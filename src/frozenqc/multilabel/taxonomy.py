@@ -47,6 +47,7 @@ class ArtifactClass:
     confounders: tuple[str, ...]
     labels: tuple[str, ...]
     zoom: tuple[float, float]
+    smallest: float
 
     @property
     def colour(self) -> tuple[int, int, int]:

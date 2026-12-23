@@ -13,28 +13,30 @@ import torch
 from frozenqc.config.models import MultiLabelConfig
 from frozenqc.config.service import loadConfig
 from frozenqc.core.exceptions import ConfigurationError, InvalidSlideError
+from frozenqc.multilabel.context import contextFor
 from frozenqc.multilabel.dataset import ZoomPlan
 from frozenqc.multilabel.fusion import (
     CANVAS_PX,
+    Evidence,
     Fusion,
+    WideCanvas,
     canvasEvidence,
     fitFusion,
     packLogits,
     tiledLogits,
-    unpackLogits,
     zoomKey,
 )
 from frozenqc.multilabel.infer import (
     OutputGrid,
     SlideSegmenter,
     clearBeneathOpaque,
-    removeSmallRegions,
     sampleRows,
     sectionOf,
     tileOrigins,
 )
-from frozenqc.multilabel.model import FrozenQcNet
+from frozenqc.multilabel.model import CONTEXT_CHANNELS, FrozenQcNet, buildFromSettings
 from frozenqc.multilabel.report import writeSlide
+from frozenqc.multilabel.shapes import removeImplausible
 from frozenqc.multilabel.taxonomy import CHANNEL_NAMES, TARGET_COUNT, VOID_CHANNEL, bit
 from frozenqc.multilabel.views import readView
 from frozenqc.wsi.models import SlideMetadata
@@ -69,8 +71,10 @@ class ColourNet(torch.nn.Module):
     def __init__(self) -> None:
         super().__init__()
         self.seen: set[float] = set()
+        self.told: dict[float, float] = {}
 
-    def forward(self, images: torch.Tensor, mpp: torch.Tensor) -> torch.Tensor:
+    def forward(self, images, mpp, reference=None, context=None) -> torch.Tensor:
+        self.told[float(mpp[0])] = float(context[:, -1].max())
         self.seen |= set(mpp.tolist())
         logits = torch.full((images.shape[0], TARGET_COUNT, *images.shape[2:]), -9.0)
         logits[:, FOLD] = torch.where(images[:, 0] < -0.3, 9.0, -9.0)
@@ -98,11 +102,15 @@ def segmenter(network: torch.nn.Module | None = None, **changes) -> SlideSegment
 
 
 @pytest.mark.parametrize("mpp", [0.5, 0.2525, 2.0])
-def test_masksLandRightAndStaySeparateAtEveryMagnification(mpp: float) -> None:
+def test_masksLandRightAndStaySeparateAtEveryMagnification(mpp: float, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The patches are squares of a fixed size in pixels, which no fold would be.
+    monkeypatch.setattr("frozenqc.multilabel.infer.removeImplausible", lambda bits, mpp: bits)
     network = ColourNet()
     maps = segmenter(network).run(FakeSlide(mpp))
     assert maps.zooms == ((2.0, 8.0) if mpp == 2.0 else (0.5, 2.0, 8.0))
     assert network.seen == set(maps.zooms)
+    # Only the widest view has nobody to ask.
+    assert {zoom for zoom, told in network.told.items() if told == 0} == {8.0}
     scale = maps.grid.scale
     assert maps.grid.mpp == pytest.approx(max(1.0, mpp))
     fold, focus = (maps.bits & bit(FOLD)) != 0, (maps.bits & bit(FOCUS)) != 0
@@ -163,23 +171,29 @@ def test_trainingMeetsTheWholeRangeOfZooms() -> None:
 def test_fusionTrustsTheZoomThatKnows() -> None:
     generator = torch.Generator().manual_seed(1)
     evidence = []
+    bits = (1 << torch.arange(TARGET_COUNT)).view(-1, 1, 1)
     for patient in range(6):
         truth = torch.rand((TARGET_COUNT, 64, 64), generator=generator) < 0.2
         good = truth.float() * 6 - 3 + torch.randn(truth.shape, generator=generator)
         noise = torch.randn(truth.shape, generator=generator) * 3
-        evidence.append((packLogits(torch.stack([noise, good])), truth, torch.ones_like(truth), f"P{patient}"))
+        present = (truth * bits).sum(0).to(torch.int16)
+        evidence.append(
+            Evidence((packLogits(noise), packLogits(good)), present, torch.zeros_like(present), f"P{patient}")
+        )
     fusion = fitFusion(evidence, (0.5, 2.0), (0, 1))
-    assert fusion.weights[1, FOLD] > 5 * fusion.weights[0, FOLD]
-    # Blur cannot be made out at 8 um per pixel, whatever the network says there.
+    tear = CHANNEL_NAMES.index("tear")
+    assert fusion.weights[1, tear] > 5 * fusion.weights[0, tear]
+    # Folds cannot be made out at 0.5 um per pixel, nor blur at 8.
+    assert fusion.weights[0, FOLD] == 0
     assert fitFusion(evidence, (0.5, 8.0), (0, 1)).weights[1, FOCUS] == 0
     again = Fusion.fromRecord(json.loads(json.dumps(fusion.toRecord())))
-    parts = [unpackLogits(evidence[0][0][row]) for row in (0, 1)]
+    parts = evidence[0].answers((0, 1), "cpu")
     assert torch.allclose(again.combine(parts), fusion.combine(parts), atol=1e-3)
 
 
 def test_tiledLogitsEqualAPixelwiseNetwork() -> None:
     image = np.random.default_rng(0).integers(0, 255, (900, 900, 3), dtype=np.uint8)
-    result = tiledLogits(lambda x, _: x.permute(0, 3, 1, 2).float() / 255, image, 1.0, 512, 2)
+    result = tiledLogits(lambda x, _, __: x.permute(0, 3, 1, 2).float() / 255, image, 1.0, 512, 2)
     assert torch.allclose(result, torch.from_numpy(image).permute(2, 0, 1) / 255, atol=1e-4)
 
 
@@ -199,12 +213,19 @@ def test_nothingIsSaidAboutTissueUnderInk() -> None:
     assert bits.tolist() == [[ink, bit(FOLD) | bit(FOCUS), ink | spot | bit(FOCUS), bit(TEAR)]]
 
 
-def test_smallRegionsGoButVoidsStay() -> None:
-    bits = np.zeros((50, 50), dtype=np.uint16)
-    bits[2:4, 2:4] = bit(FOLD) | bit(VOID_CHANNEL)
-    bits[20:40, 20:40] = bit(FOLD)
-    cleaned = removeSmallRegions(bits, 100)
-    assert cleaned[2, 2] == bit(VOID_CHANNEL) and cleaned[30, 30] == bit(FOLD)
+def test_implausibleFindingsGoButVoidsStay() -> None:
+    bits = np.zeros((400, 400), dtype=np.uint16)
+    bits[2:6, 2:6] = bit(FOLD) | bit(VOID_CHANNEL)
+    bits[100:112, 50:250] = bit(FOLD)
+    bits[200:240, 50:90] = bit(FOLD)
+    bits[200:240, 200:240] = bit(TEAR)
+    cleaned = removeImplausible(bits, 2.0)
+    assert cleaned[3, 3] == bit(VOID_CHANNEL)
+    assert cleaned[105, 100] == bit(FOLD) and cleaned[220, 220] == bit(TEAR)
+    # A small square is no fold; a large area of any shape may be a crumpled one.
+    assert cleaned[220, 70] == 0
+    bits[200:340, 50:190] = bit(FOLD)
+    assert removeImplausible(bits, 2.0)[270, 100] == bit(FOLD)
 
 
 def test_outputsAreOneMaskPerClassWithSlideCoordinates(tmp_path: Path) -> None:
@@ -222,19 +243,92 @@ def test_outputsAreOneMaskPerClassWithSlideCoordinates(tmp_path: Path) -> None:
     assert np.allclose([*points.min(0), *points.max(0)], [700, 500, 1300, 1000], atol=16)
 
 
-def test_oneNetworkTakesAnyZoomAndStartsIndifferentToIt() -> None:
-    model = FrozenQcNet("timm-efficientnet-b0", "unet", pretrained=False).eval()
+def small(**changes) -> FrozenQcNet:
+    return FrozenQcNet("timm-efficientnet-b0", "unet", pretrained=False, **changes).eval()
+
+
+def test_everythingTheNetworkIsToldStartsWithoutEffectAndCanMatter() -> None:
+    model = small(attention=True, slideReference=True, sharedContext=True)
     images = torch.randn(2, 3, 64, 64)
-    same = [model(images, torch.tensor([zoom, zoom])) for zoom in (0.25, 8.0)]
-    assert same[0].shape == (2, TARGET_COUNT, 64, 64) and torch.allclose(*same)
-    torch.nn.init.normal_(model.zoom.mix[-1].weight, std=0.5)
-    assert not torch.allclose(model(images, torch.tensor([0.25, 0.25])), model(images, torch.tensor([8.0, 8.0])))
-    plain = FrozenQcNet("timm-efficientnet-b0", "unet", pretrained=False, voidHead=False, zoomConditioning=False)
-    assert plain.eval()(images, torch.tensor([1.0, 1.0])).shape == (2, TARGET_COUNT, 64, 64)
+    grey, dark = torch.full((2, 5, 3), 0.8), torch.full((2, 5, 3), 0.3)
+    near, far = torch.tensor([0.5, 0.5]), torch.tensor([8.0, 8.0])
+    said = torch.ones(2, CONTEXT_CHANNELS, 16, 16)
+    base = model(images, near, grey, torch.zeros_like(said))
+    assert base.shape == (2, TARGET_COUNT, 64, 64)
+    others = [(far, grey, 0 * said), (near, dark, 0 * said), (near, grey, said)]
+    for arguments in others:
+        assert torch.allclose(model(images, *arguments), base, atol=1e-5)
+    for layer in (model.zoom.mix[-1], model.context.middle, model.colour.mix):
+        torch.nn.init.normal_(layer.weight, std=0.3)
+    base = model(images, near, grey, torch.zeros_like(said))
+    for arguments in others:
+        assert not torch.allclose(model(images, *arguments), base, atol=1e-3)
+
+
+def test_earlierModelsStillLoad() -> None:
+    old = small(voidHead=False, zoomConditioning=False)
+    assert old(torch.randn(1, 3, 64, 64), torch.tensor([1.0]), None, None).shape == (1, TARGET_COUNT, 64, 64)
+    assert set(small().state_dict()) == set(buildFromSettings(
+        {"encoder": "timm-efficientnet-b0", "decoder": "unet", "voidHead": True, "zoomConditioning": True, "dropout": 0.1},
+        False,
+    ).state_dict())
+
+
+def test_contextLandsOnTheRightPlace() -> None:
+    # A wide map of 200 by 200 pixels in which every pixel says where it is.
+    rows, columns = torch.meshgrid(torch.arange(200.0) + 0.5, torch.arange(200.0) + 0.5, indexing="ij")
+    said = torch.zeros(TARGET_COUNT, 200, 200)
+    said[0], said[1] = rows / 200 * 10, columns / 200 * 10
+    for extent in (32.0, 64.0, 128.0):
+        context = contextFor(said, 40.0, 50.0, extent, 256)
+        assert context.shape == (CONTEXT_CHANNELS, 64, 64) and (context[-1] > 0.99).all()
+        step = extent / 64
+        for index in (3, 30, 60):
+            assert float(context[0, index, 10]) * 200 == pytest.approx(40 + (index + 0.5) * step, abs=1.1)
+            assert float(context[1, 10, index]) * 200 == pytest.approx(50 + (index + 0.5) * step, abs=1.1)
+    beyond = contextFor(said, 180.0, 180.0, 64.0, 256)
+    assert beyond[-1, 5, 5] > 0.99 and beyond[-1, 60, 60] == 0
+    assert not contextFor(said, 900.0, 900.0, 64.0, 256).any()
+
+
+def test_trainingViewsAndTheirContextShowTheSamePlace() -> None:
+    from frozenqc.multilabel.dataset import CanvasBatch
+    from frozenqc.multilabel.train import cutViews, lookWider
+
+    class Teller(torch.nn.Module):
+        """Says "fold" wherever the picture is dark."""
+
+        def forward(self, images, mpp, reference, context):
+            logits = torch.full((len(images), TARGET_COUNT, *images.shape[2:]), -10.0)
+            logits[:, FOLD] = torch.where(images[:, 0] < 0, 10.0, -10.0)
+            return logits
+
+    class Plain:
+        def autocast(self):
+            import contextlib
+
+            return contextlib.nullcontext()
+
+    canvas = np.full((1024, 1024, 3), 240, np.uint8)
+    canvas[600:760, 200:520] = 20
+    for widening in (2, 4):
+        inner = 1024 // widening
+        around = np.full((512, 512, 3), 240, np.uint8)
+        edge = (512 - inner) // 2
+        around[edge : edge + inner, edge : edge + inner] = cv2.resize(canvas, (inner, inner), interpolation=cv2.INTER_AREA)
+        batch = CanvasBatch(
+            torch.from_numpy(canvas)[None], torch.zeros((1, 1024, 1024, 2), dtype=torch.int16),
+            torch.from_numpy(around)[None], torch.tensor([2.0]), (widening,), torch.full((1, 5, 3), 128), ("P",),
+        )
+        views = cutViews(batch, [(0, 480, 100), (0, 0, 512)], 512, "cpu")
+        context = lookWider(Teller(), batch, views, 512, "cpu", Plain())
+        seen = torch.nn.functional.avg_pool2d((views.images[..., 0] < 100).float()[:, None], 4)[:, 0]
+        told = (context[:, FOLD] + 1) / 2
+        assert (seen[0] - told[0]).abs().mean() < 0.02 and told[1].max() < 0.01
 
 
 def test_zoomSettingsAreChecked() -> None:
-    for wrong in ({"zooms": (1.0, 2.0)}, {"zooms": (0.5, 8.0, 2.0)}, {"zooms": (0.5, 16.0)}, {"zoomShares": (1.0,)}):
+    for wrong in ({"batchSize": 7}, {"missWeights": {"fold": 1.5}}, {"zooms": (1.0, 2.0)}, {"zooms": (0.5, 8.0, 2.0)}, {"zooms": (0.5, 16.0)}, {"zoomShares": (1.0,)}):
         with pytest.raises(ConfigurationError):
             MultiLabelConfig(**wrong)
 
@@ -250,11 +344,12 @@ def test_tissueThinnedToALaceStillBelongsToTheSection() -> None:
     assert not section[:80].any() and not section[330:].any()
 
 
-def test_wideViewsOfACanvasShowItsRealSurroundings() -> None:
-    sizes = []
+def test_wideViewsOfACanvasShowItsSurroundingsAndTellTheCloserOnes() -> None:
+    sizes, told = set(), {}
 
-    def predict(images: torch.Tensor, zoom: float) -> torch.Tensor:
-        sizes.append((zoom, images.shape[1]))
+    def predict(images: torch.Tensor, zoom: float, context: torch.Tensor | None) -> torch.Tensor:
+        sizes.add(images.shape[1])
+        told[zoom] = context
         # Says "present" where the picture is bright.
         return (images[..., :1].permute(0, 3, 1, 2).float() - 128).expand(-1, TARGET_COUNT, -1, -1) / 20
 
@@ -262,7 +357,14 @@ def test_wideViewsOfACanvasShowItsRealSurroundings() -> None:
     image[:, : CANVAS_PX // 2] = 255
     around = {8.0: np.full((512, 512, 3), 128, dtype=np.uint8)}
     targets = np.zeros((CANVAS_PX, CANVAS_PX, 2), dtype=np.uint16)
-    logits, _, known = canvasEvidence(predict, image, targets, around, (2.0, 8.0), 512, 8, "cpu")
-    assert {size for _, size in sizes} == {512} and known.all()
-    for row in unpackLogits(logits)[:, 0]:
-        assert row[500, 100] > 5 and row[500, 900] < -5
+    targets[:2048, :, 0], targets[2048:, :, 1] = bit(FOLD), bit(TEAR)
+    canvas = WideCanvas(image, targets, around, np.full((5, 3), 128, np.uint8), "P")
+    evidence = canvasEvidence(predict, canvas, (2.0, 4.0, 8.0), 512, 8, "cpu")
+    assert sizes == {512} and told[8.0] is None
+    present, known = evidence.truth("cpu")
+    assert present[FOLD, 100, 100] and not present[FOLD, 900, 100] and not known[TEAR, 900, 100]
+    for part in evidence.answers((0, 1, 2), "cpu"):
+        assert part.shape == (TARGET_COUNT, 1024, 1024) and part[0, 500, 100] > 5 and part[0, 500, 900] < -5
+    # The 4 um view covers the whole canvas and heard from the widest one where it is bright.
+    heard = told[4.0][0]
+    assert heard[0, 64, 10] > 0.5 and heard[0, 64, 120] < -0.5

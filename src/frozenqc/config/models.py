@@ -415,6 +415,10 @@ class MultiLabelConfig:
         voidHead: Also outline individual ice voids.
         zoomConditioning: Tell the network the zoom of each view.
         dropout: Channel dropout before the heads.
+        decoderWidths: Channels of the five decoder stages.
+        attention: Let the decoder weigh channels and places.
+        slideReference: Tell the network the slide's own colours.
+        sharedContext: Give close views the answers of a wider one.
         tileSize: Side of a view in pixels, at every zoom.
         mpp: Resolution of the closest view used on whole slides, in microns per pixel.
         trainZooms: Resolutions the network is trained at. Views are drawn around
@@ -425,14 +429,24 @@ class MultiLabelConfig:
         fusionCanvases: Wide validation canvases used to learn how to combine them.
         voids: Definition of an ice void.
         tilesPerSlide: Most mined tiles used from one slide.
-        tilesPerEpoch: Tiles drawn per epoch; 0 uses all of them.
-        validationTiles: Fixed validation tiles, spread over the validation patients.
+        tilesPerEpoch: Views per epoch.
+        validationTiles: Fixed validation views, spread over the validation patients.
+        wildTilesPerSlide: Positions per slide on slides too damaged to draw into.
         epochs: Training epochs.
-        batchSize: Tiles per step.
+        batchSize: Views per step.
+        viewsPerCanvas: Close views cut from one canvas; batchSize is a multiple of it.
         loaderThreads: Views prepared at the same time.
         learningRate: Peak learning rate.
         weightDecay: Weight decay.
-        diceWeight: Weight of the Dice term.
+        encoderRate: Learning rate of the pretrained encoder relative to the rest.
+        diceWeight: Weight of the overlap term.
+        missWeights: Cost of a miss against a false mark, by class, from 0 to 1. Classes
+            not named get one half, which makes the overlap term Dice.
+        drawWeights: How often each artifact is drawn, relative to the others.
+        consistencyWeight: Weight of giving the same answer under other colours where
+            nothing is labelled.
+        averaging: Share of the averaged network kept at every step.
+        contextDropout: Share of close views trained without a wider one.
         voidWeight: Weight of the void channel.
         positiveWeightCap: Largest weight given to present pixels of a rare class.
         patience: Epochs without improvement before stopping.
@@ -442,7 +456,6 @@ class MultiLabelConfig:
             the largest slides here need about 170 million pixels at 2.0.
         batchSizeInference: Tiles per step at inference.
         readWorkers: Threads reading tiles at inference.
-        minRegionMicrons2: Smallest region kept in a mask.
         marginMicrons: Distance beyond the tissue that is still examined, so ink,
             debris and bubbles at the section edge are not missed.
         reviewEntropy: Binary entropy, in bits, above which a pixel is marked for
@@ -450,29 +463,52 @@ class MultiLabelConfig:
         writeProbabilities: Also write one probability map per class.
     """
 
-    encoder: str = "timm-efficientnet-b0"
+    encoder: str = "tu-tf_efficientnetv2_s.in21k_ft_in1k"
     decoder: str = "unet"
     pretrained: bool = True
     initFrom: str = ""
     voidHead: bool = True
     zoomConditioning: bool = True
     dropout: float = 0.1
+    decoderWidths: tuple[int, ...] = (256, 128, 96, 64, 32)
+    attention: bool = True
+    slideReference: bool = True
+    sharedContext: bool = True
     tileSize: int = 512
     mpp: float = 0.5
     trainZooms: tuple[float, ...] = (0.25, 0.5, 1.0, 2.0, 4.0, 8.0)
     zoomShares: tuple[float, ...] = (0.08, 0.22, 0.12, 0.2, 0.22, 0.16)
     zooms: tuple[float, ...] = (0.5, 2.0, 4.0, 8.0)
-    fusionCanvases: int = 50
+    fusionCanvases: int = 96
     voids: VoidParameters = field(default_factory=VoidParameters)
     tilesPerSlide: int = 40
     tilesPerEpoch: int = 5000
     validationTiles: int = 800
+    wildTilesPerSlide: int = 12
     epochs: int = 30
-    batchSize: int = 8
+    batchSize: int = 6
+    viewsPerCanvas: int = 3
     loaderThreads: int = 10
     learningRate: float = 3e-4
     weightDecay: float = 1e-3
+    encoderRate: float = 0.5
     diceWeight: float = 1.0
+    missWeights: dict[str, float] = field(
+        default_factory=lambda: {
+            "fold": 0.65, "tear": 0.65, "compression": 0.65, "markingDye": 0.6, "bloodPooling": 0.55,
+            "fragmentation": 0.45, "iceVoid": 0.4,
+        }
+    )
+    drawWeights: dict[str, float] = field(
+        default_factory=lambda: {
+            "fold": 2.2, "darkSpot": 0.9, "foreignObject": 1.0, "bubbleEdge": 1.0, "outOfFocus": 2.0,
+            "iceCrystal": 1.4, "tear": 2.0, "markingDye": 1.2, "fragmentation": 2.0, "chatter": 1.2,
+            "compression": 2.2, "bloodPooling": 1.4, "stainDefect": 2.2,
+        }
+    )
+    consistencyWeight: float = 0.2
+    averaging: float = 0.998
+    contextDropout: float = 0.25
     voidWeight: float = 0.5
     positiveWeightCap: float = 10.0
     patience: int = 8
@@ -481,7 +517,6 @@ class MultiLabelConfig:
     outputMpp: float = 2.0
     batchSizeInference: int = 8
     readWorkers: int = 8
-    minRegionMicrons2: float = 400.0
     marginMicrons: float = 100.0
     reviewEntropy: float = 0.9
     writeProbabilities: bool = False
@@ -494,6 +529,12 @@ class MultiLabelConfig:
             raise ConfigurationError(
                 "multilabel.outputMpp must be a whole multiple of multilabel.mpp."
             )
+        if self.batchSize % self.viewsPerCanvas:
+            raise ConfigurationError("multilabel.batchSize must be a multiple of multilabel.viewsPerCanvas.")
+        if len(self.decoderWidths) != 5:
+            raise ConfigurationError("multilabel.decoderWidths needs five numbers.")
+        if any(not 0.0 < weight < 1.0 for weight in self.missWeights.values()):
+            raise ConfigurationError("multilabel.missWeights must lie between 0 and 1.")
         if len(self.trainZooms) != len(self.zoomShares) or min(self.zoomShares, default=0) <= 0:
             raise ConfigurationError("multilabel.zoomShares needs one positive share per training zoom.")
         if not self.zooms or list(self.zooms) != sorted(self.zooms) or self.zooms[0] != self.mpp:

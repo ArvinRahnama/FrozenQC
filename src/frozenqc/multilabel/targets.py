@@ -12,6 +12,7 @@ Purpose:
     * under an opaque artifact, for everything belonging to the tissue beneath;
     * for ice, where the density rule and the void rule disagree -- no expert has
       drawn that boundary, so it is not taught as either answer;
+    * where a drawn artifact changed nothing that can be seen;
     * where the source tissue may itself hold an artifact nobody has labelled: gaps
       that could be tears, dark strips that could be folds, ink. A wide view nearly
       always contains some, and calling them absent would teach that real folds
@@ -23,18 +24,24 @@ Purpose:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 import cv2
 import numpy as np
 
-from frozenqc.artifactseg.augment import TileAugmenter
-from frozenqc.artifactseg.cleanpool import CleanTileScreen, measureVacuolation
+from frozenqc.artifactseg.cleanpool import CleanTileScreen
 from frozenqc.artifactseg.synthetic import buildGenerators
 from frozenqc.artifactseg.synthetic.base import tissueMaskOf
 from frozenqc.artifactseg.synthetic.compositor import _APPLICATION_STAGES, CompositionPolicy
-from frozenqc.multilabel.drawn import OverlapFoldGenerator, TracedIceCrystalGenerator
+from frozenqc.multilabel.doubt import UNMEASURED_BITS
+from frozenqc.multilabel.drawn import (
+    OverlapFoldGenerator,
+    SqueezeGenerator,
+    TracedIceCrystalGenerator,
+    VisibleStainDefectGenerator,
+)
 from frozenqc.multilabel.icemaps import AGREED, DISPUTED
+from frozenqc.multilabel.morphology import closeDisc, openDisc
 from frozenqc.multilabel.taxonomy import (
     CHANNEL_NAMES,
     CLASSES,
@@ -71,6 +78,18 @@ _DARK_SMOOTHING_MICRONS = 12.0
 _GAP_MICRONS = 200.0
 _GAP_OD = 0.06
 _INK_MICRONS = 16.0
+# A drawn artifact counts as visible where it changed the picture by this many grey
+# levels on average over a small neighbourhood.
+_VISIBLE_CHANGE = 3.0
+_VISIBLE_MICRONS = 25.0
+_WIDE_MICRONS = 700.0
+# Dye covers most of whatever it is drawn on. In a wide view that hides everything
+# else, so there it is drawn less often.
+_WIDE_WEIGHTS = {"markingDye": 0.5}
+# A drawn artifact counts as visible where it changed the picture by this many grey
+# levels on average over a small neighbourhood.
+_VISIBLE_CHANGE = 3.0
+_VISIBLE_MICRONS = 25.0
 # Dye and stain shifts cover most of whatever they are drawn on. In a wide view that
 # hides everything else, so there they are drawn less often, and folds more.
 _WIDE_MICRONS = 700.0
@@ -117,6 +136,9 @@ class MultiLabelCompositor:
         ice: np.ndarray | None = None,
         folds: np.ndarray | None = None,
         forEveryZoom: bool = False,
+        doubt: np.ndarray | None = None,
+        require: tuple[str, ...] | None = None,
+        untouched: bool = False,
     ) -> MultiLabelTile:
         """Return one labelled view built from a real one.
 
@@ -131,32 +153,53 @@ class MultiLabelCompositor:
                 from 0 to 1. The edge of a strip, in between, is left unknown.
             forEveryZoom: Label every class, also those this zoom does not show, because
                 the picture will be viewed at other zooms too.
+            doubt: Packed claims of an earlier model about the untouched slide. They make
+                a class unknown and never present.
+            require: Draw exactly these artifacts instead of a random choice.
+            untouched: Draw nothing, and claim nothing about classes that no measurement
+                covers. For slides known to be damaged in ways nobody has labelled.
         """
         hidden = 0 if forEveryZoom else hiddenBits(mpp)
         generators = {
             **buildGenerators(mpp),
             "iceCrystal": TracedIceCrystalGenerator(mpp),
             "fold": OverlapFoldGenerator(mpp),
+            "compression": SqueezeGenerator(mpp),
+            "stainDefect": VisibleStainDefectGenerator(mpp),
         }
-        chosen = self._choose(rng, hidden, image.shape[0] * mpp)
+        if untouched:
+            chosen = ()
+        elif require is not None:
+            chosen = tuple(name for stage in _APPLICATION_STAGES for name in stage if name in require)
+        else:
+            chosen = self._choose(rng, hidden, image.shape[0] * mpp)
         first = [name for name in chosen if name in _DEFORMING]
         rest = [name for name in chosen if name not in _DEFORMING]
         result = image
         tissue = tissueMaskOf(image)
         moved: list[tuple[str, np.ndarray]] = []
+        faint = np.zeros(tissue.shape, dtype=np.uint16)
         for name in first:
-            result, mask = self._draw(generators[name], result, tissue, rng)
+            before = result
+            result, mask = self._draw(generators[name], before, tissue, rng)
+            faint |= self._faint(name, before, result, mask, mpp)
             moved.append((name, mask))
         if moved:
             tissue = tissueMaskOf(result)
         present, unknown = self._measure(result, tissue, mpp, ice, folds)
+        if doubt is not None:
+            unknown |= doubt & np.uint16(UNMEASURED_BITS)
+        if untouched:
+            unknown |= np.uint16(UNMEASURED_BITS)
         for name, mask in moved:
             self._mark(name, mask, present, unknown)
         for name in rest:
-            result, mask = self._draw(generators[name], result, tissue, rng)
+            before = result
+            result, mask = self._draw(generators[name], before, tissue, rng)
+            faint |= self._faint(name, before, result, mask, mpp)
             voids = generators[name].lastVoids if name == "iceCrystal" else None
             self._mark(name, mask, present, unknown, voids)
-        unknown |= np.uint16(hidden)
+        unknown |= faint | np.uint16(hidden)
         present &= ~unknown
         targets = np.stack([present, unknown], axis=-1)
         return MultiLabelTile(np.ascontiguousarray(result), targets, tuple(first + rest))
@@ -188,6 +231,17 @@ class MultiLabelCompositor:
         drawn, mask, _ = generator.draw(image, tissue, child)
         return drawn, mask
 
+    @staticmethod
+    def _faint(name: str, before: np.ndarray, after: np.ndarray, mask: np.ndarray, mpp: float) -> np.ndarray:
+        """Return the class, as a bit, where it was drawn but cannot be seen."""
+        result = np.zeros(mask.shape, dtype=np.uint16)
+        if mask.any():
+            change = cv2.absdiff(before, after).astype(np.float32).mean(axis=2)
+            side = int(max(9, round(_VISIBLE_MICRONS / mpp))) | 1
+            local = cv2.blur(change, (side, side))
+            result[mask & (local < _VISIBLE_CHANGE)] = bit(CHANNEL_NAMES.index(name))
+        return result
+
     def _measure(
         self,
         image: np.ndarray,
@@ -200,10 +254,10 @@ class MultiLabelCompositor:
         present = np.zeros(tissue.shape, dtype=np.uint16)
         unknown = np.zeros(tissue.shape, dtype=np.uint16)
         if mpp <= VOID_ZOOM[1] * 1.3:
-            density = measureVacuolation(tissue, mpp, self._screen)
+            damaged, uncertain = sparseTissue(tissue, mpp, self._screen)
             measured = measureVoids(image, mpp, self._voids)
-            agreed = density.damaged & measured.field
-            disputed = (density.damaged | density.uncertain | measured.field) & ~agreed
+            agreed = damaged & measured.field
+            disputed = (damaged | uncertain | measured.field) & ~agreed
             present[measured.voids] |= VOID_BIT
             unknown[measured.gaps] |= GAP_BITS | ICE_BIT | VOID_BIT
             present[agreed] |= ICE_BIT
@@ -252,6 +306,23 @@ class MultiLabelCompositor:
         unknown[mask] &= ~np.uint16(own)
 
 
+def sparseTissue(
+    tissue: np.ndarray, mpp: float, screen: CleanTileScreen
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return where the density rule calls tissue damaged, and where it cannot say.
+
+    The rule is ``measureVacuolation`` of the baseline, computed with faster shape
+    operations. A test holds the two together.
+    """
+    footprint = closeDisc(tissue, int(max(3, round(30.0 / mpp))) | 1)
+    window = int(max(3, round(22.5 / mpp))) | 1
+    density = cv2.boxFilter(tissue.astype(np.float32), -1, (window, window), normalize=True)
+    damaged = footprint & (density < screen.solidDensity)
+    if screen.vacuoleOpeningMicrons > 0.0:
+        damaged = openDisc(damaged, int(max(3, round(screen.vacuoleOpeningMicrons / mpp))) | 1)
+    return damaged, footprint & ~damaged & (density < screen.uncertainDensity)
+
+
 def suspectBits(image: np.ndarray, tissue: np.ndarray, mpp: float) -> np.ndarray:
     """Return, per pixel, the classes the untouched source tissue might already show.
 
@@ -274,36 +345,7 @@ def suspectBits(image: np.ndarray, tissue: np.ndarray, mpp: float) -> np.ndarray
         near = cv2.dilate(ink.astype(np.uint8), np.ones((reach, reach), np.uint8)) > 0
         result[near] |= np.uint16(INK_BITS)
     if mpp > VOID_ZOOM[1] * 1.3:
-        side = int(max(3, round(_GAP_MICRONS / mpp))) | 1
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (side, side))
-        section = cv2.morphologyEx(tissue.astype(np.uint8), cv2.MORPH_CLOSE, kernel) > 0
+        section = closeDisc(tissue, int(max(3, round(_GAP_MICRONS / mpp))) | 1)
         clear = cv2.GaussianBlur(density, (0, 0), max(0.6, 6.0 / mpp)) < _GAP_OD
         result[section & clear] |= GAP_BITS
     return result
-
-
-class MultiLabelAugmenter(TileAugmenter):
-    """The inherited augmentation, applied to packed masks.
-
-    Scaling is left to the choice of zoom, which reads real pixels at the new scale
-    and tells the network about it.
-    """
-
-    def __init__(self, policy) -> None:
-        super().__init__(replace(policy, scaleJitter=0.0))
-
-    def _affine(
-        self, image: np.ndarray, labels: np.ndarray, rng: np.random.Generator
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """Rotate; pixels from outside the view become unknown."""
-        height, width = image.shape[:2]
-        limit = self._policy.rotationDegrees
-        matrix = cv2.getRotationMatrix2D((width / 2.0, height / 2.0), float(rng.uniform(-limit, limit)), 1.0)
-        warped = cv2.warpAffine(
-            image, matrix, (width, height), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101
-        )
-        targets = cv2.warpAffine(
-            labels, matrix, (width, height), flags=cv2.INTER_NEAREST,
-            borderMode=cv2.BORDER_CONSTANT, borderValue=(0, ALL_BITS),
-        )
-        return warped, targets

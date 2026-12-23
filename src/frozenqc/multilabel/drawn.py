@@ -1,15 +1,17 @@
-"""Two drawing routines the multi-zoom model needs beyond the inherited ones."""
+"""Drawing routines the model needs beyond the inherited ones."""
 
 from __future__ import annotations
 
 import cv2
 import numpy as np
 
-from frozenqc.artifactseg.constants import CLASS_FOLD
+from frozenqc.artifactseg.constants import CLASS_COMPRESSION, CLASS_FOLD, CLASS_STAIN_DEFECT
 from frozenqc.artifactseg.synthetic.base import (
     coherentNoise,
     feather,
     fromOpticalDensity,
+    fromStainConcentrations,
+    stainConcentrations,
     toOpticalDensity,
 )
 from frozenqc.artifactseg.synthetic.freezing import IceCrystalGenerator
@@ -75,6 +77,99 @@ class OverlapFoldGenerator:
             extra = cv2.GaussianBlur(extra, (0, 0), max(0.4, float(rng.uniform(0.5, 2.5)) / self._mpp))
         result = fromOpticalDensity(density + extra * alpha[..., None])
         return result, strip, {"widthMicrons": width, "layers": float(layers)}
+
+
+class SqueezeGenerator:
+    """Draws compression as tissue that is actually squeezed.
+
+    The inherited generator labels every place it moved, but tissue that has merely
+    moved looks normal. Here a band is shortened along one direction, so nuclei in it
+    are flattened and packed, and only the shortened part is labelled.
+    """
+
+    name = "compression.squeezedBand"
+    classIndex = CLASS_COMPRESSION
+
+    def __init__(self, mpp: float) -> None:
+        self._mpp = mpp
+
+    def draw(
+        self, image: np.ndarray, tissue: np.ndarray, rng: np.random.Generator
+    ) -> tuple[np.ndarray, np.ndarray, dict[str, float]]:
+        """Composite one squeezed band into ``image``."""
+        side = image.shape[0]
+        width = float(np.exp(rng.uniform(np.log(80.0), np.log(700.0)))) / self._mpp
+        # The tissue outside gives way to feed the band, so the band has to leave some.
+        width = min(width, 0.3 * side)
+        strength = float(rng.uniform(0.45, 1.0))
+        angle = float(rng.uniform(0.0, np.pi))
+        axis = np.arange(side, dtype=np.float32) - side / 2.0
+        x, y = np.meshgrid(axis, axis)
+        across = x * np.cos(angle) + y * np.sin(angle)
+        half = side / 2.0 * (abs(np.cos(angle)) + abs(np.sin(angle)))
+        centre = float(rng.uniform(-0.3, 0.3)) * side
+        wobble = (coherentNoise((side, side), side * 1.0, rng, octaves=1) - 0.5) * width * 0.4
+
+        def profile(position: np.ndarray) -> np.ndarray:
+            """How much more source tissue a pixel of the band holds."""
+            return strength * np.exp(-(((position - centre) / width * 2.0) ** 4))
+
+        # Displacement is the running sum of the squeeze. A slight, even stretch over the
+        # whole view brings it back to zero at both borders. Without that the band would
+        # need tissue from outside, and whatever stood in for it would give the drawing away.
+        reach = np.linspace(-half, half, 801)
+        pulled = np.cumsum(profile(reach)) * (reach[1] - reach[0])
+        stretch = pulled[-1] / (2.0 * half)
+        pulled -= stretch * (reach + half)
+        shift = np.interp(across + wobble, reach, pulled).astype(np.float32)
+        squeeze = profile(across + wobble) - stretch
+        column, row = np.meshgrid(np.arange(side, dtype=np.float32), np.arange(side, dtype=np.float32))
+        warped = cv2.remap(
+            image,
+            (column + shift * np.cos(angle)).astype(np.float32),
+            (row + shift * np.sin(angle)).astype(np.float32),
+            cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_REFLECT_101,
+        )
+        # The same tissue on less area is denser.
+        density = toOpticalDensity(warped) * (1.0 + 0.45 * squeeze.clip(0.0)[..., None])
+        affected = (squeeze > 0.2) & tissue
+        return fromOpticalDensity(density), affected, {"widthMicrons": width * self._mpp, "strength": strength}
+
+
+class VisibleStainDefectGenerator:
+    """Draws regional staining failures that are strong enough to see.
+
+    The inherited generator often draws a change of a few percent and labels it all
+    the same.
+    """
+
+    name = "stainDefect.visibleRegion"
+    classIndex = CLASS_STAIN_DEFECT
+
+    def __init__(self, mpp: float) -> None:
+        self._mpp = mpp
+
+    def draw(
+        self, image: np.ndarray, tissue: np.ndarray, rng: np.random.Generator
+    ) -> tuple[np.ndarray, np.ndarray, dict[str, float]]:
+        """Composite a region stained too strongly, too weakly, or by one stain only."""
+        side = image.shape[0]
+        region = coherentNoise((side, side), side / 1.6, rng)
+        affected = (region >= float(np.quantile(region, 1.0 - rng.uniform(0.2, 0.85)))) & tissue
+        if not affected.any():
+            return image, np.zeros(tissue.shape, dtype=bool), {}
+        strong = float(rng.uniform(1.55, 2.3))
+        weak = float(rng.uniform(0.2, 0.55))
+        normal = float(rng.uniform(0.85, 1.15))
+        gains = [(strong, strong), (weak, weak), (weak, normal), (normal, weak), (strong, normal), (normal, strong)][
+            int(rng.integers(6))
+        ]
+        density = toOpticalDensity(image)
+        changed = fromStainConcentrations(stainConcentrations(density) * np.array(gains, dtype=np.float32))
+        alpha = feather(affected, max(3.0, float(rng.uniform(20.0, 120.0)) / self._mpp))[..., None]
+        result = fromOpticalDensity(density * (1.0 - alpha) + changed * alpha)
+        return result, affected, {"haematoxylinGain": gains[0], "eosinGain": gains[1]}
 
 
 class TracedIceCrystalGenerator(IceCrystalGenerator):

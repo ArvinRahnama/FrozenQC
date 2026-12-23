@@ -25,6 +25,8 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from frozenqc.multilabel.morphology import closeDisc, openDisc
+
 _BACKGROUND_INTENSITY = 255.0
 # Optical density above which a pixel is stained tissue; the value the prior
 # project's tissue mask uses, kept so both rules start from the same mask.
@@ -81,9 +83,14 @@ def opticalDensity(rgb: np.ndarray) -> np.ndarray:
     return -np.log((grey + 1.0) / _BACKGROUND_INTENSITY)
 
 
+def _side(microns: float, mpp: float) -> int:
+    """Return a physical diameter as an odd number of pixels."""
+    return int(max(3, round(microns / mpp))) | 1
+
+
 def _disc(microns: float, mpp: float) -> np.ndarray:
     """Return an elliptical kernel of a physical diameter."""
-    side = int(max(3, round(microns / mpp))) | 1
+    side = _side(microns, mpp)
     return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (side, side))
 
 
@@ -109,17 +116,13 @@ def measureVoids(
     tissue = density > _TISSUE_OD
     if exclude is not None:
         tissue &= ~exclude
-    footprint = cv2.morphologyEx(
-        tissue.astype(np.uint8), cv2.MORPH_CLOSE, _disc(parameters.footprintMicrons, mpp)
-    ).astype(bool)
+    footprint = closeDisc(tissue, _side(parameters.footprintMicrons, mpp))
     clear = density < parameters.clearOd
     if exclude is not None:
         clear &= ~exclude
     # Opening by a disc keeps exactly the clear regions a crystal of that width
     # fits into, and drops the thin lace of normal intercellular space.
-    wide = cv2.morphologyEx(
-        clear.astype(np.uint8), cv2.MORPH_OPEN, _disc(parameters.minMicrons, mpp)
-    )
+    wide = openDisc(clear, _side(parameters.minMicrons, mpp)).astype(np.uint8)
     voids, gaps = _selectComponents(wide, density, mpp, parameters)
     window = int(max(3, round(parameters.windowMicrons / mpp))) | 1
     # Normalised by the footprint, so damage at a section edge is not diluted by

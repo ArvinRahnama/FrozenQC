@@ -1,4 +1,4 @@
-"""Loss for independent, partly unknown masks."""
+"""Losses for independent, partly unknown masks."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import torch
 import torch.nn.functional as functional
 from torch import nn
 
-from frozenqc.multilabel.taxonomy import CHANNEL_COUNT, TARGET_COUNT
+from frozenqc.multilabel.taxonomy import CHANNEL_COUNT, TARGET_COUNT, hiddenBits
 
 
 def unpack(targets: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -26,26 +26,37 @@ def unpack(targets: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
 
 
 class MultiLabelLoss(nn.Module):
-    """Class-balanced cross-entropy plus Dice, over known pixels only.
+    """Class-balanced cross-entropy plus an overlap term, over known pixels only.
 
-    Each class is averaged over its own known pixels before classes are averaged, so
-    a class that is often unknown is not drowned out. Dice counts only classes that
-    occur in the batch.
+    The overlap term is Tversky's: with a miss weight of one half it is Dice, above
+    that a missed pixel costs more than a false one, below it less. Each class is
+    averaged over its own known pixels before classes are averaged, so a class that
+    is often unknown is not drowned out. Overlap counts only classes that occur in
+    the batch.
     """
 
     def __init__(
-        self, positiveWeights: torch.Tensor, diceWeight: float = 1.0, voidWeight: float = 0.5
+        self,
+        positiveWeights: torch.Tensor,
+        diceWeight: float = 1.0,
+        voidWeight: float = 0.5,
+        missWeights: torch.Tensor | None = None,
     ) -> None:
         """Initialise the loss.
 
         Args:
             positiveWeights: Weight of present pixels, one per channel.
-            diceWeight: Weight of the Dice term.
+            diceWeight: Weight of the overlap term.
             voidWeight: Weight of the void channel relative to one artifact class
                 average; zero leaves the void head untrained.
+            missWeights: Cost of a miss against a false mark, one per channel, between
+                0 and 1. ``None`` is one half throughout.
         """
         super().__init__()
         self.register_buffer("positiveWeights", positiveWeights.view(1, -1, 1, 1).float())
+        if missWeights is None:
+            missWeights = torch.full((TARGET_COUNT,), 0.5)
+        self.register_buffer("missWeights", missWeights.float())
         self._diceWeight = diceWeight
         self._voidWeight = voidWeight
 
@@ -63,11 +74,44 @@ class MultiLabelLoss(nn.Module):
         perClass = (entropy * mask).sum(axes) / mask.sum(axes).clamp_min(1.0)
         probability = torch.sigmoid(logits) * mask
         target = target * mask
-        overlap = (probability * target).sum(axes)
-        dice = 1.0 - (2.0 * overlap + 1.0) / (probability.sum(axes) + target.sum(axes) + 1.0)
+        hit = (probability * target).sum(axes)
+        missed = target.sum(axes) - hit
+        false = probability.sum(axes) - hit
+        cost = self.missWeights * missed + (1.0 - self.missWeights) * false
+        overlap = 1.0 - (hit + 0.5) / (hit + cost + 0.5)
         occurs = (target.sum(axes) > 0).float()
-        combined = perClass + self._diceWeight * dice * occurs
+        combined = perClass + self._diceWeight * overlap * occurs
         return combined[:CHANNEL_COUNT].mean() + self._voidWeight * combined[CHANNEL_COUNT]
+
+
+def visibleClasses(zooms: torch.Tensor) -> torch.Tensor:
+    """Return, per view, which channels its zoom can show, as ``(B, 14, 1, 1)``."""
+    rows = [[not hiddenBits(zoom) >> channel & 1 for channel in range(TARGET_COUNT)] for zoom in zooms.tolist()]
+    return torch.tensor(rows, device=zooms.device).view(len(rows), TARGET_COUNT, 1, 1)
+
+
+def consistencyLoss(
+    logits: torch.Tensor, steady: torch.Tensor, known: torch.Tensor, zooms: torch.Tensor, sure: float = 0.85
+) -> torch.Tensor:
+    """Ask for the same answer when only the colours of a picture were changed.
+
+    Used where nobody has labelled anything. The answer to keep is that of the slowly
+    moving average of the network on the unchanged picture, and only where it is sure.
+    This teaches steadiness and not new facts: no other model's opinion enters.
+
+    Args:
+        logits: The network's answers on the changed picture.
+        steady: Probabilities of the averaged network on the unchanged one.
+        known: Where there is a label.
+        zooms: Microns per pixel of each view.
+        sure: Smallest probability, of present or absent, that counts.
+    """
+    usable = ~known & visibleClasses(zooms) & ((steady > sure) | (steady < 1.0 - sure))
+    difference = functional.binary_cross_entropy_with_logits(logits.float(), steady, reduction="none")
+    weight = usable.float()
+    axes = (0, 2, 3)
+    perClass = (difference * weight).sum(axes) / weight.sum(axes).clamp_min(1.0)
+    return perClass.mean()
 
 
 def positiveWeightsFrom(

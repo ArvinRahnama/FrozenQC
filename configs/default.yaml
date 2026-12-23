@@ -101,13 +101,22 @@ artifactSeg:
 compute:
   qcReadWorkers: 8
 multilabel:
-  encoder: timm-efficientnet-b0
+  encoder: tu-tf_efficientnetv2_s.in21k_ft_in1k
   decoder: unet
   pretrained: true
   initFrom: ''
   voidHead: true
   zoomConditioning: true
   dropout: 0.1
+  decoderWidths:
+  - 256
+  - 128
+  - 96
+  - 64
+  - 32
+  attention: true
+  slideReference: true
+  sharedContext: true
   tileSize: 512
   mpp: 0.5
   trainZooms:
@@ -129,7 +138,7 @@ multilabel:
   - 2.0
   - 4.0
   - 8.0
-  fusionCanvases: 50
+  fusionCanvases: 96
   voids:
     clearOd: 0.1
     minMicrons: 5.0
@@ -141,12 +150,40 @@ multilabel:
   tilesPerSlide: 40
   tilesPerEpoch: 5000
   validationTiles: 800
+  wildTilesPerSlide: 12
   epochs: 30
-  batchSize: 8
+  batchSize: 6
+  viewsPerCanvas: 3
   loaderThreads: 10
   learningRate: 0.0003
   weightDecay: 0.001
+  encoderRate: 0.5
   diceWeight: 1.0
+  missWeights:
+    fold: 0.65
+    tear: 0.65
+    compression: 0.65
+    markingDye: 0.6
+    bloodPooling: 0.55
+    fragmentation: 0.45
+    iceVoid: 0.4
+  drawWeights:
+    fold: 2.2
+    darkSpot: 0.9
+    foreignObject: 1.0
+    bubbleEdge: 1.0
+    outOfFocus: 2.0
+    iceCrystal: 1.4
+    tear: 2.0
+    markingDye: 1.2
+    fragmentation: 2.0
+    chatter: 1.2
+    compression: 2.2
+    bloodPooling: 1.4
+    stainDefect: 2.2
+  consistencyWeight: 0.2
+  averaging: 0.998
+  contextDropout: 0.25
   voidWeight: 0.5
   positiveWeightCap: 10.0
   patience: 8
@@ -155,7 +192,6 @@ multilabel:
   outputMpp: 2.0
   batchSizeInference: 8
   readWorkers: 8
-  minRegionMicrons2: 400.0
   marginMicrons: 100.0
   reviewEntropy: 0.9
   writeProbabilities: false

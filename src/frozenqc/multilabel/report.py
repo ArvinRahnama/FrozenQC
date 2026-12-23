@@ -13,7 +13,8 @@ import numpy as np
 from PIL import Image
 
 from frozenqc.core.constants import TEXT_ENCODING
-from frozenqc.multilabel.infer import CLASS_THREADS, SlideMaps
+from frozenqc.multilabel.infer import SlideMaps
+from frozenqc.multilabel.shapes import CLASS_THREADS
 from frozenqc.multilabel.taxonomy import CLASSES, VOID_CHANNEL, ArtifactClass, bit
 
 # Slide masks are larger than Pillow's default safety limit for untrusted images.

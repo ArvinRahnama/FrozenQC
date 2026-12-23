@@ -1,4 +1,11 @@
-"""Views for the multi-label model, read from slides on demand at any zoom."""
+"""Canvases for the multi-label model, read from slides on demand at any zoom.
+
+Purpose:
+    Close and wide views have to show the same artifacts, or the network could not learn
+    to use one for the other. So artifacts are drawn once, into a canvas four views in
+    size. Close views are cut from it, and the accompanying wide view shows the whole of
+    it in its real surroundings.
+"""
 
 from __future__ import annotations
 
@@ -11,14 +18,18 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
+import cv2
 import numpy as np
 
+from frozenqc.artifactseg.augment import TileAugmenter
 from frozenqc.artifactseg.dataset import TileSpec
+from frozenqc.multilabel.doubt import mistakenFolds
 from frozenqc.multilabel.foldmaps import FOLD, MAP_MPP
 from frozenqc.multilabel.labelmaps import LabelMapStore
-from frozenqc.multilabel.targets import MultiLabelAugmenter, MultiLabelCompositor
-from frozenqc.multilabel.taxonomy import VOID_ZOOM
-from frozenqc.multilabel.views import MAX_ENLARGEMENT, ViewReader
+from frozenqc.multilabel.reference import ReferenceStore
+from frozenqc.multilabel.targets import MultiLabelCompositor
+from frozenqc.multilabel.taxonomy import VOID_ZOOM, bitsOf, hiddenBits
+from frozenqc.multilabel.views import GLASS, MAX_ENLARGEMENT, ViewReader
 
 # Half an octave either way, so the network meets every zoom and not six of them.
 _ZOOM_JITTER = 0.45
@@ -26,10 +37,25 @@ _ZOOM_JITTER = 0.45
 _POSITION_JITTER = 0.35
 # Mined positions are the corners of 256 um tiles.
 _MINED_MICRONS = 256.0
-# Real folds are rare enough to be missed by chance. This share of the training views
-# wide enough to show one is placed on one.
-_FOLD_SHARE = 0.35
+# A canvas is this many views wide and high.
+CANVAS_VIEWS = 2
+# Real folds are rare enough to be missed by chance. This share of the training
+# canvases wide enough to show one is placed on one, and some are placed where an
+# earlier model saw folds that are not there.
+_FOLD_SHARE = 0.3
+_MISTAKE_SHARE = 0.12
 _FOLD_ZOOM = 0.9
+# Coarsest view the network is ever given, with a little room for jitter.
+_WIDEST_MPP = 8.8
+# On slides, 4 um views get their context from 8, 2 from 4, and 0.5 from 2.
+FIXED_WIDENING = {0.5: 4, 1.0: 2, 2.0: 2, 4.0: 2}
+# Positions on slides too damaged to draw anything into.
+SOURCE_WILD = "wild"
+# Artifacts that hide or resemble each other are kept apart.
+_DEALING_ORDER = (
+    "fold", "markingDye", "outOfFocus", "tear", "stainDefect", "darkSpot", "compression", "bloodPooling",
+    "iceCrystal", "bubbleEdge", "chatter", "fragmentation", "foreignObject",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,12 +77,45 @@ class ZoomPlan:
         return float(np.clip(zoom, max(limit, self.zooms[0]), self.zooms[-1]))
 
 
-class MultiLabelViews:
-    """A sequence of ``(image, targets, mpp, patientId)`` around mined positions.
+@dataclass(frozen=True, slots=True, eq=False)
+class CanvasSample:
+    """A piece of tissue with drawn and measured artifacts, large enough for several views.
 
-    Training views are composed afresh every epoch, at a drawn zoom. With ``fixedZooms``
-    the zoom goes round with the index and a view never changes, so every model is
-    scored on the same images.
+    Attributes:
+        canvas: ``(1024, 1024, 3)`` picture the close views are cut from.
+        targets: Its ``(1024, 1024, 2)`` packed labels.
+        around: ``(512, 512, 3)`` wider view of the same place, showing the same artifacts.
+        mpp: Microns per pixel of the canvas.
+        widening: How many times coarser ``around`` is; 0 if there is no wider view.
+        reference: The slide's five shades.
+        patientId: Whose tissue it is.
+    """
+
+    canvas: np.ndarray
+    targets: np.ndarray
+    around: np.ndarray
+    mpp: float
+    widening: int
+    reference: np.ndarray
+    patientId: str
+
+
+@dataclass(frozen=True, slots=True)
+class LabelSources:
+    """What was measured on the real slides."""
+
+    ice: LabelMapStore
+    folds: LabelMapStore
+    doubts: LabelMapStore
+    references: ReferenceStore
+
+
+class CanvasDataset:
+    """Canvases around chosen positions, at any zoom.
+
+    Training canvases are composed afresh every epoch, at a drawn zoom. With
+    ``fixedZooms`` the zoom goes round with the index, the artifacts are dealt out
+    evenly, and a canvas never changes, so every model is scored on the same images.
     """
 
     def __init__(
@@ -64,72 +123,142 @@ class MultiLabelViews:
         specs: tuple[TileSpec, ...],
         reader: ViewReader,
         compositor: MultiLabelCompositor,
-        iceMaps: LabelMapStore,
-        foldMaps: LabelMapStore,
-        sizePx: int,
+        labels: LabelSources,
+        viewPx: int,
         seed: int,
         plan: ZoomPlan | None = None,
         fixedZooms: tuple[float, ...] = (),
-        augmenter: MultiLabelAugmenter | None = None,
+        colourJitter: TileAugmenter | None = None,
     ) -> None:
         self.specs = specs
         self._reader = reader
         self._compositor = compositor
-        self._iceMaps = iceMaps
-        self._foldMaps = foldMaps
-        self._sizePx = sizePx
+        self._labels = labels
+        self._viewPx = viewPx
+        self._sizePx = CANVAS_VIEWS * viewPx
         self._seed = seed
         self._plan = plan
         self._fixedZooms = fixedZooms
-        self._augmenter = augmenter
+        self._colourJitter = colourJitter
 
     def __len__(self) -> int:
         """Return the number of positions."""
         return len(self.specs)
 
-    def __getitem__(self, key: int | tuple[int, int]) -> tuple[np.ndarray, np.ndarray, float, str]:
-        """Return one view.
+    def __getitem__(self, key: int | tuple[int, int]) -> CanvasSample:
+        """Return one canvas.
 
         Args:
             key: An index, or ``(epoch, index)``. The sampler sends the epoch with
-                every index because loader processes outlive an epoch and would
-                otherwise keep composing the first one.
+                every index because the copies of the dataset outlive an epoch.
         """
         epoch, index = key if isinstance(key, tuple) else (0, key)
         spec = self.specs[index]
-        native = self._reader.slides[spec.slideId].nativeMpp
+        slide = spec.slideId
+        native = self._reader.slides[slide].nativeMpp
         rng = np.random.default_rng([self._seed, epoch, index])
-        mpp = self._plan.draw(native, rng) if self._plan else self._fixedZooms[index % len(self._fixedZooms)]
+        training = self._plan is not None
+        mpp = self._plan.draw(native, rng) if training else self._fixedZooms[index % len(self._fixedZooms)]
+        widening = drawWidening(mpp, rng) if training else FIXED_WIDENING.get(mpp, 0)
+        x, y = self._place(spec, native, mpp, rng, training)
         span = self._sizePx * mpp
-        shift = rng.uniform(-_POSITION_JITTER, _POSITION_JITTER, 2) * span
-        x, y = (edge * native + _MINED_MICRONS / 2 for edge in (spec.x, spec.y))
-        folded = mpp >= _FOLD_ZOOM and self._foldMaps.has(spec.slideId)
-        if folded and self._plan and rng.random() < _FOLD_SHARE:
-            x, y = self._onFold(spec.slideId, rng, (x, y))
-        x, y = x + shift[0], y + shift[1]
-        image = self._reader.read(spec.slideId, x / native, y / native, self._sizePx, mpp)
-        ice = None
-        if mpp > VOID_ZOOM[1] and self._iceMaps.has(spec.slideId):
-            ice = self._iceMaps.crop(spec.slideId, x - span / 2, y - span / 2, self._sizePx, mpp)
-        folds = None
-        if folded:
-            folds = self._foldMaps.share(spec.slideId, FOLD, x - span / 2, y - span / 2, self._sizePx, mpp)
-        tile = self._compositor.compose(image, mpp, rng, ice, folds)
-        pixels, targets = tile.image, tile.targets
-        if self._augmenter is not None:
-            pixels, targets = self._augmenter.apply(pixels, targets, rng)
-        return np.ascontiguousarray(pixels), np.ascontiguousarray(targets), mpp, spec.patientId
+        left, top = x - span / 2, y - span / 2
+        image = self._reader.read(slide, x / native, y / native, self._sizePx, mpp)
+        labels = self._labels
+        ice = folds = doubt = None
+        if mpp > VOID_ZOOM[1] and labels.ice.has(slide):
+            ice = labels.ice.crop(slide, left, top, self._sizePx, mpp)
+        if mpp >= _FOLD_ZOOM and labels.folds.has(slide):
+            folds = labels.folds.share(slide, FOLD, left, top, self._sizePx, mpp)
+        if labels.doubts.has(slide):
+            doubt = labels.doubts.crop(slide, left, top, self._sizePx, mpp)
+        require = None
+        if not training:
+            # The zoom and the artifacts go round at different paces, so all pairs occur.
+            require = dealtClasses(index // len(self._fixedZooms), hiddenBits(mpp))
+        tile = self._compositor.compose(
+            image, mpp, rng, ice, folds, doubt=doubt, require=require, untouched=spec.source == SOURCE_WILD
+        )
+        canvas, targets = tile.image, tile.targets
+        around = np.full((self._viewPx, self._viewPx, 3), GLASS, dtype=np.uint8)
+        if widening:
+            inner = self._sizePx // widening
+            small = cv2.resize(canvas, (inner, inner), interpolation=cv2.INTER_AREA)
+            if inner == self._viewPx:
+                around = small
+            else:
+                around = self._reader.read(slide, x / native, y / native, self._viewPx, mpp * widening)
+                edge = (self._viewPx - inner) // 2
+                around[edge : edge + inner, edge : edge + inner] = small
+        reference = labels.references.get(slide)
+        if training:
+            canvas, around, reference = self._recolour((canvas, around, reference[None]), rng)
+            reference = reference[0]
+            turns, flip = int(rng.integers(4)), rng.random() < 0.5
+            canvas, targets, around = (_turned(part, turns, flip) for part in (canvas, targets, around))
+        return CanvasSample(
+            np.ascontiguousarray(canvas), np.ascontiguousarray(targets), np.ascontiguousarray(around),
+            mpp, widening, reference, spec.patientId,
+        )
 
-
-    def _onFold(
-        self, slideId: str, rng: np.random.Generator, otherwise: tuple[float, float]
+    def _place(
+        self, spec: TileSpec, native: float, mpp: float, rng: np.random.Generator, training: bool
     ) -> tuple[float, float]:
-        """Return a point on a measured fold of the slide, in microns."""
-        ys, xs = np.nonzero(self._foldMaps.load(slideId) == FOLD)
-        if not xs.size:
-            return otherwise
-        pick = int(rng.integers(xs.size))
-        return (xs[pick] + 0.5) * MAP_MPP, (ys[pick] + 0.5) * MAP_MPP
+        """Choose the centre of a canvas, in microns."""
+        x, y = (edge * native + _MINED_MICRONS / 2 for edge in (spec.x, spec.y))
+        folds, doubts = self._labels.folds, self._labels.doubts
+        if training and mpp >= _FOLD_ZOOM and folds.has(spec.slideId):
+            chance = rng.random()
+            where = None
+            if chance < _FOLD_SHARE:
+                where = folds.load(spec.slideId) == FOLD
+            elif chance < _FOLD_SHARE + _MISTAKE_SHARE and doubts.has(spec.slideId):
+                where = mistakenFolds(doubts.load(spec.slideId), folds.load(spec.slideId))
+            if where is not None:
+                ys, xs = np.nonzero(where)
+                if xs.size:
+                    pick = int(rng.integers(xs.size))
+                    x, y = (xs[pick] + 0.5) * MAP_MPP, (ys[pick] + 0.5) * MAP_MPP
+        reach = _POSITION_JITTER * self._sizePx * mpp
+        return x + rng.uniform(-reach, reach), y + rng.uniform(-reach, reach)
+
+    def _recolour(self, pictures: tuple[np.ndarray, ...], rng: np.random.Generator) -> list[np.ndarray]:
+        """Change stain and tone of a canvas, its surroundings and its reference alike.
+
+        The three have to change together: a slide stained more strongly has a more
+        strongly stained reference.
+        """
+        jitter = self._colourJitter
+        result = list(pictures)
+        for change in (jitter._jitterStain, jitter._jitterTone):  # noqa: SLF001 - same package's own maths
+            if rng.random() < jitter.policy.probability:
+                seed = int(rng.integers(2**31))
+                result = [change(picture, np.random.default_rng(seed)) for picture in result]
+        return result
+
+
+def _turned(picture: np.ndarray, turns: int, flip: bool) -> np.ndarray:
+    """Rotate by quarter turns and mirror."""
+    turned = np.rot90(picture, turns)
+    return turned[:, ::-1] if flip else turned
+
+
+def drawWidening(mpp: float, rng: np.random.Generator) -> int:
+    """Return how much wider the accompanying view is, or 0 for none."""
+    possible = [factor for factor in (2, 4) if mpp * factor <= _WIDEST_MPP]
+    return int(rng.choice(possible)) if possible else 0
+
+
+def dealtClasses(turn: int, hidden: int, count: int = 3) -> tuple[str, ...]:
+    """Deal artifacts out in turn, so that every class occurs equally often.
+
+    Args:
+        turn: Number of the canvas.
+        hidden: Bits of the classes its zoom cannot show.
+        count: Artifacts per canvas.
+    """
+    visible = [name for name in _DEALING_ORDER if not hidden & bitsOf(name)]
+    return tuple(visible[(turn * count + step) % len(visible)] for step in range(min(count, len(visible))))
 
 
 class EpochSampler:
@@ -173,15 +302,33 @@ class EpochSampler:
             yield from ((self.epoch, index) for index in group)
 
 
-def collate(batch: list[tuple[np.ndarray, np.ndarray, float, str]]):
-    """Stack a batch as compact integer tensors; widening happens on the GPU."""
+@dataclass(frozen=True, slots=True, eq=False)
+class CanvasBatch:
+    """Several canvases as tensors; see :class:`CanvasSample`."""
+
+    canvases: Any
+    targets: Any
+    around: Any
+    mpp: Any
+    widening: tuple[int, ...]
+    references: Any
+    patients: tuple[str, ...]
+
+
+def collate(batch: list[CanvasSample]) -> CanvasBatch:
+    """Stack canvases as compact integer tensors; widening happens on the GPU."""
     import torch
 
-    images = torch.from_numpy(np.stack([item[0] for item in batch]))
-    # Reinterpreted, not converted: sixteen bits are sixteen bits.
-    targets = torch.from_numpy(np.stack([item[1] for item in batch]).view(np.int16))
-    zooms = torch.tensor([item[2] for item in batch], dtype=torch.float32)
-    return images, targets, zooms, [item[3] for item in batch]
+    return CanvasBatch(
+        torch.from_numpy(np.stack([item.canvas for item in batch])),
+        # Reinterpreted, not converted: sixteen bits are sixteen bits.
+        torch.from_numpy(np.stack([item.targets for item in batch]).view(np.int16)),
+        torch.from_numpy(np.stack([item.around for item in batch])),
+        torch.tensor([item.mpp for item in batch], dtype=torch.float32),
+        tuple(item.widening for item in batch),
+        torch.from_numpy(np.stack([item.reference for item in batch])),
+        tuple(item.patientId for item in batch),
+    )
 
 
 class ThreadedLoader:

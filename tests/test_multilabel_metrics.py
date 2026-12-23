@@ -96,3 +96,60 @@ def test_unpackReadsEveryBit() -> None:
 def test_positiveWeightsAreBounded() -> None:
     weights = positiveWeightsFrom(torch.tensor([1, 50, 100]), torch.tensor([100_000, 100, 100]), 10.0)
     assert weights.tolist() == pytest.approx([10.0, 1.0, 1.0])
+
+
+def test_missesCostMoreWhereThatIsAsked() -> None:
+    present = torch.zeros((1, TARGET_COUNT, 16, 16), dtype=torch.bool)
+    present[:, 0, :8] = True
+    known = torch.ones_like(present)
+    timid, bold = torch.full_like(present, -8.0, dtype=torch.float32), torch.full_like(present, -8.0, dtype=torch.float32)
+    timid[:, 0, :4] = 8.0
+    bold[:, 0, :12] = 8.0
+    ones = torch.ones(TARGET_COUNT)
+
+    def overlapCost(weight: float, logits: torch.Tensor) -> float:
+        miss = torch.full((TARGET_COUNT,), weight)
+        with_, without = (MultiLabelLoss(ones, share, 0.0, miss)(logits, present, known) for share in (1.0, 0.0))
+        return float(with_ - without)
+
+    assert overlapCost(0.8, timid) > overlapCost(0.8, bold)
+    assert overlapCost(0.2, timid) < overlapCost(0.2, bold)
+
+
+def test_consistencyConcernsOnlySureAnswersWithoutALabel() -> None:
+    from frozenqc.multilabel.losses import consistencyLoss
+
+    logits = torch.zeros((1, TARGET_COUNT, 8, 8), requires_grad=True)
+    steady = torch.full((1, TARGET_COUNT, 8, 8), 0.99)
+    steady[:, :, :4] = 0.6
+    known = torch.zeros((1, TARGET_COUNT, 8, 8), dtype=torch.bool)
+    known[..., :4] = True
+    consistencyLoss(logits, steady, known, torch.tensor([1.0])).backward()
+    pushed = logits.grad[0, 0] != 0
+    assert pushed[4:, 4:].all() and not pushed[:4].any() and not pushed[:, :4].any()
+
+
+def test_theSlidesOwnColoursRunFromPaleToDense() -> None:
+    from frozenqc.multilabel.reference import DEFAULT_REFERENCE, measureReference
+
+    rng = np.random.default_rng(0)
+    picture = np.full((200, 200, 3), 245, np.uint8)
+    shade = rng.integers(60, 200, (120, 200, 1))
+    picture[:120] = np.concatenate([shade + 40, shade, shade + 30], axis=2)
+    measured = measureReference(picture)
+    assert (np.diff(measured.mean(axis=1)) < 0).all()
+    assert np.array_equal(measureReference(np.full((50, 50, 3), 245, np.uint8)), DEFAULT_REFERENCE)
+
+
+def test_everyArtifactIsDealtOutEquallyOften() -> None:
+    from collections import Counter
+
+    from frozenqc.multilabel.dataset import dealtClasses
+    from frozenqc.multilabel.taxonomy import CHANNEL_NAMES, bitsOf
+
+    dealt = [dealtClasses(turn, 0) for turn in range(96)]
+    counts = Counter(name for names in dealt for name in names)
+    assert set(counts) == set(CHANNEL_NAMES) and min(counts.values()) >= 22
+    # Neighbouring canvases, which often share a patient, get different artifacts.
+    assert all(not set(a) & set(b) for a, b in zip(dealt[:-1], dealt[1:], strict=True))
+    assert all("fold" not in names for names in (dealtClasses(turn, bitsOf("fold")) for turn in range(30)))
