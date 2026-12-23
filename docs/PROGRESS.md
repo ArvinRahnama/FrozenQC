@@ -6,7 +6,7 @@ Newest first. Update this file at the end of every working session.
 
 | | |
 | --- | --- |
-| Branch | `research/multilabel-frozenqc` |
+| Branch | `master` |
 | Best model | `checkpoints/multilabel/unet-timm-efficientnet-b0-voidZoom_1bf7dc6a1d`, on this machine only |
 | Works | Any zoom from 0.25 to 8 um/px, one mask per artifact, annotation page, scoring against human labels |
 | Usable today | Ice and fold masks as a first draft for a person to correct |

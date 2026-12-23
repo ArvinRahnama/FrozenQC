@@ -7,7 +7,7 @@ machine. Anything else is marked as an assumption or as unknown.
 
 | Item | Verified state |
 | --- | --- |
-| FrozenQC remote | Existed and was empty. Work happens on the branch `research/multilabel-frozenqc`; no `main` was created or changed. |
+| FrozenQC remote | Existed and was empty. Work happens on `master`. |
 | Prior project | A study predicting MGMT methylation from TCGA-GBM frozen sections. Its artifact detection lives in `src/mgmt/artifactseg` (single-label network and synthetic generators), `artifact` (GrandQC and a density rule) and `artifactunified` (a merge of the two for that study). |
 | Taken over | `artifactseg`, the reference detectors, and the slide, tissue and training helpers they need: 73 modules, about 16,300 lines. |
 | Left behind | Everything about methylation, feature extraction and slide-level prediction, the tile-rejection policy, and `artifactunified`, whose purpose (merging two single-label maps) disappears with one mask per class. |
