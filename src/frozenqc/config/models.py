@@ -460,9 +460,9 @@ class MultiLabelConfig:
     tileSize: int = 512
     mpp: float = 0.5
     trainZooms: tuple[float, ...] = (0.25, 0.5, 1.0, 2.0, 4.0, 8.0)
-    zoomShares: tuple[float, ...] = (0.1, 0.3, 0.15, 0.2, 0.15, 0.1)
-    zooms: tuple[float, ...] = (0.5, 2.0, 8.0)
-    fusionCanvases: int = 60
+    zoomShares: tuple[float, ...] = (0.08, 0.22, 0.12, 0.2, 0.22, 0.16)
+    zooms: tuple[float, ...] = (0.5, 2.0, 4.0, 8.0)
+    fusionCanvases: int = 50
     voids: VoidParameters = field(default_factory=VoidParameters)
     tilesPerSlide: int = 40
     tilesPerEpoch: int = 5000

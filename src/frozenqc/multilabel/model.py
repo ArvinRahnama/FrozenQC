@@ -102,8 +102,8 @@ class FrozenQcNet(nn.Module):
             return torch.cat([artifacts, blank], dim=1)
         return torch.cat([artifacts, self.voidHead(decoded)], dim=1)
 
-    def loadBackbone(self, weights: Path) -> int:
-        """Start encoder and decoder from another model of the same architecture.
+    def startFrom(self, weights: Path) -> int:
+        """Start from another model: all of it, or encoder and decoder if the rest differs.
 
         Returns:
             The number of tensors taken over.
@@ -113,10 +113,13 @@ class FrozenQcNet(nn.Module):
         """
         payload = torch.load(weights, map_location="cpu", weights_only=True)
         state = payload.get("model", payload)
+        own = self.state_dict()
+        if set(state) == set(own) and all(own[k].shape == v.shape for k, v in state.items()):
+            self.load_state_dict(state)
+            return len(state)
         wanted = {
             key: value for key, value in state.items() if key.startswith(("encoder.", "decoder."))
         }
-        own = self.state_dict()
         if not wanted or any(k not in own or own[k].shape != v.shape for k, v in wanted.items()):
             raise ConfigurationError(f"{weights} does not match this encoder and decoder.")
         self.load_state_dict(wanted, strict=False)

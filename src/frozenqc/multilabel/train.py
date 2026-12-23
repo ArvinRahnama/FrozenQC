@@ -25,6 +25,8 @@ from frozenqc.core.exceptions import ConfigurationError, DataIntegrityError
 from frozenqc.data.slides import indexSlides
 from frozenqc.data.splits import CohortSplit, loadSplit
 from frozenqc.multilabel.dataset import EpochSampler, MultiLabelViews, ZoomPlan, collate
+from frozenqc.multilabel.foldmaps import MAP_MPP as FOLD_MAP_MPP
+from frozenqc.multilabel.foldmaps import FoldParameters, foldMapKey
 from frozenqc.multilabel.fusion import (
     CANVAS_MPP,
     WideCanvases,
@@ -33,7 +35,9 @@ from frozenqc.multilabel.fusion import (
     fitFusion,
     zoomKey,
 )
-from frozenqc.multilabel.icemaps import IceMapStore
+from frozenqc.multilabel.icemaps import MAP_MPP as ICE_MAP_MPP
+from frozenqc.multilabel.icemaps import iceMapKey
+from frozenqc.multilabel.labelmaps import LabelMapStore
 from frozenqc.multilabel.losses import MultiLabelLoss, positiveWeightsFrom, unpack
 from frozenqc.multilabel.metrics import (
     ChannelMetrics,
@@ -46,7 +50,7 @@ from frozenqc.multilabel.metrics import (
 )
 from frozenqc.multilabel.model import FrozenQcNet
 from frozenqc.multilabel.targets import _WIDE_WEIGHTS, MultiLabelAugmenter, MultiLabelCompositor
-from frozenqc.multilabel.taxonomy import CHANNEL_COUNT, CHANNEL_NAMES
+from frozenqc.multilabel.taxonomy import CHANNEL_COUNT, CHANNEL_NAMES, CLASSES
 from frozenqc.multilabel.views import ViewReader
 from frozenqc.training.amp import buildAmp
 from frozenqc.utils.environment import captureGitCommit
@@ -79,7 +83,7 @@ def buildNetwork(config: AppConfig) -> FrozenQcNet:
         settings.dropout,
     )
     if settings.initFrom:
-        count = network.loadBackbone(Path(settings.initFrom))
+        count = network.startFrom(Path(settings.initFrom))
         _logger.info("Took %d tensors from %s.", count, settings.initFrom)
     return network
 
@@ -97,9 +101,16 @@ def buildCompositor(config: AppConfig) -> MultiLabelCompositor:
     return MultiLabelCompositor(policy, screen, config.multilabel.voids)
 
 
-def buildIceMaps(config: AppConfig) -> IceMapStore:
+def buildIceMaps(config: AppConfig) -> LabelMapStore:
     """Return the store of ice labels for wide views."""
-    return IceMapStore(config.paths.cacheDir, screenOf(config.artifactSeg), config.multilabel.voids)
+    key = iceMapKey(screenOf(config.artifactSeg), config.multilabel.voids)
+    return LabelMapStore(config.paths.cacheDir / "multilabel" / "icemaps" / key, ICE_MAP_MPP)
+
+
+def buildFoldMaps(config: AppConfig) -> LabelMapStore:
+    """Return the store of folds measured on real slides."""
+    key = foldMapKey(FoldParameters())
+    return LabelMapStore(config.paths.cacheDir / "multilabel" / "foldmaps" / key, FOLD_MAP_MPP)
 
 
 def validationZooms(config: AppConfig) -> tuple[float, ...]:
@@ -172,6 +183,7 @@ def buildViews(config: AppConfig, split: CohortSplit, arm: str, training: bool) 
         ViewReader(OpenSlideReader(), access),
         buildCompositor(config),
         buildIceMaps(config),
+        buildFoldMaps(config),
         settings.tileSize,
         # Held-out views get their own stream, so no composite is shared with training.
         settings.seed if training else settings.seed + 1,
@@ -244,7 +256,10 @@ def learnFusion(network: Any, config: AppConfig, split: CohortSplit, device: str
         buildCompositor(config),
         config.paths.cacheDir,
         settings.seed + 2,
-        {"voids": dataclasses.asdict(settings.voids), "screen": dataclasses.asdict(screenOf(config.artifactSeg)), "drawing": 1},
+        {"voids": dataclasses.asdict(settings.voids), "screen": dataclasses.asdict(screenOf(config.artifactSeg)), "drawing": 2, "folds": foldMapKey(FoldParameters())},
+        settings.zooms,
+        settings.tileSize,
+        buildFoldMaps(config),
     )
     network.eval()
 
@@ -253,10 +268,10 @@ def learnFusion(network: Any, config: AppConfig, split: CohortSplit, device: str
             return network(standardise(images, device), torch.full((len(images),), zoom, device=device)).float()
 
     evidence = []
-    # Building a canvas takes over 2 GB per process, so two at a time and no more.
-    for image, targets, patient in buildLoader(canvases, 1, min(2, settings.numWorkers), joined=_one):
+    # Building a canvas takes over 2 GB per process, so three at a time and no more.
+    for image, targets, around, patient in buildLoader(canvases, 1, min(3, settings.numWorkers), joined=_one):
         answers = canvasEvidence(
-            predict, image, targets, settings.zooms, settings.tileSize, settings.batchSizeInference, device
+            predict, image, targets, around, settings.zooms, settings.tileSize, settings.batchSizeInference, device
         )
         evidence.append((*answers, patient))
     zooms = settings.zooms
@@ -296,6 +311,8 @@ def runIdentifier(config: AppConfig, split: CohortSplit) -> str:
             ],
             "split": split.fingerprint,
             "wideWeights": _WIDE_WEIGHTS,
+            "folds": foldMapKey(FoldParameters()),
+            "taxonomyZooms": [item.zoom for item in CLASSES],
         }
     )
     head = "void" if config.multilabel.voidHead else "plain"

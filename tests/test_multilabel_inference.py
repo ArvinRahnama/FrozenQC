@@ -15,7 +15,9 @@ from frozenqc.config.service import loadConfig
 from frozenqc.core.exceptions import ConfigurationError, InvalidSlideError
 from frozenqc.multilabel.dataset import ZoomPlan
 from frozenqc.multilabel.fusion import (
+    CANVAS_PX,
     Fusion,
+    canvasEvidence,
     fitFusion,
     packLogits,
     tiledLogits,
@@ -238,3 +240,21 @@ def test_tissueThinnedToALaceStillBelongsToTheSection() -> None:
     section = sectionOf(overview, 8.0, np.zeros((400, 400), bool))
     assert section[105:295, 105:295].mean() > 0.98
     assert not section[:80].any() and not section[330:].any()
+
+
+def test_wideViewsOfACanvasShowItsRealSurroundings() -> None:
+    sizes = []
+
+    def predict(images: torch.Tensor, zoom: float) -> torch.Tensor:
+        sizes.append((zoom, images.shape[1]))
+        # Says "present" where the picture is bright.
+        return (images[..., :1].permute(0, 3, 1, 2).float() - 128).expand(-1, TARGET_COUNT, -1, -1) / 20
+
+    image = np.zeros((CANVAS_PX, CANVAS_PX, 3), dtype=np.uint8)
+    image[:, : CANVAS_PX // 2] = 255
+    around = {8.0: np.full((512, 512, 3), 128, dtype=np.uint8)}
+    targets = np.zeros((CANVAS_PX, CANVAS_PX, 2), dtype=np.uint16)
+    logits, _, known = canvasEvidence(predict, image, targets, around, (2.0, 8.0), 512, 8, "cpu")
+    assert {size for _, size in sizes} == {512} and known.all()
+    for row in unpackLogits(logits)[:, 0]:
+        assert row[500, 100] > 5 and row[500, 900] < -5

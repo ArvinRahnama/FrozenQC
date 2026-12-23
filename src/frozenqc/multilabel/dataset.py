@@ -7,7 +7,8 @@ from dataclasses import dataclass
 import numpy as np
 
 from frozenqc.artifactseg.dataset import TileSpec
-from frozenqc.multilabel.icemaps import IceMapStore
+from frozenqc.multilabel.foldmaps import FOLD, MAP_MPP
+from frozenqc.multilabel.labelmaps import LabelMapStore
 from frozenqc.multilabel.targets import MultiLabelAugmenter, MultiLabelCompositor
 from frozenqc.multilabel.taxonomy import VOID_ZOOM
 from frozenqc.multilabel.views import MAX_ENLARGEMENT, ViewReader
@@ -18,6 +19,10 @@ _ZOOM_JITTER = 0.45
 _POSITION_JITTER = 0.35
 # Mined positions are the corners of 256 um tiles.
 _MINED_MICRONS = 256.0
+# Real folds are rare enough to be missed by chance. This share of the training views
+# wide enough to show one is placed on one.
+_FOLD_SHARE = 0.35
+_FOLD_ZOOM = 0.9
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,7 +57,8 @@ class MultiLabelViews:
         specs: tuple[TileSpec, ...],
         reader: ViewReader,
         compositor: MultiLabelCompositor,
-        iceMaps: IceMapStore,
+        iceMaps: LabelMapStore,
+        foldMaps: LabelMapStore,
         sizePx: int,
         seed: int,
         plan: ZoomPlan | None = None,
@@ -63,6 +69,7 @@ class MultiLabelViews:
         self._reader = reader
         self._compositor = compositor
         self._iceMaps = iceMaps
+        self._foldMaps = foldMaps
         self._sizePx = sizePx
         self._seed = seed
         self._plan = plan
@@ -88,17 +95,34 @@ class MultiLabelViews:
         mpp = self._plan.draw(native, rng) if self._plan else self._fixedZooms[index % len(self._fixedZooms)]
         span = self._sizePx * mpp
         shift = rng.uniform(-_POSITION_JITTER, _POSITION_JITTER, 2) * span
-        x = spec.x * native + _MINED_MICRONS / 2 + shift[0]
-        y = spec.y * native + _MINED_MICRONS / 2 + shift[1]
+        x, y = (edge * native + _MINED_MICRONS / 2 for edge in (spec.x, spec.y))
+        folded = mpp >= _FOLD_ZOOM and self._foldMaps.has(spec.slideId)
+        if folded and self._plan and rng.random() < _FOLD_SHARE:
+            x, y = self._onFold(spec.slideId, rng, (x, y))
+        x, y = x + shift[0], y + shift[1]
         image = self._reader.read(spec.slideId, x / native, y / native, self._sizePx, mpp)
         ice = None
         if mpp > VOID_ZOOM[1] and self._iceMaps.has(spec.slideId):
             ice = self._iceMaps.crop(spec.slideId, x - span / 2, y - span / 2, self._sizePx, mpp)
-        tile = self._compositor.compose(image, mpp, rng, ice)
+        folds = None
+        if folded:
+            folds = self._foldMaps.share(spec.slideId, FOLD, x - span / 2, y - span / 2, self._sizePx, mpp)
+        tile = self._compositor.compose(image, mpp, rng, ice, folds)
         pixels, targets = tile.image, tile.targets
         if self._augmenter is not None:
             pixels, targets = self._augmenter.apply(pixels, targets, rng)
         return np.ascontiguousarray(pixels), np.ascontiguousarray(targets), mpp, spec.patientId
+
+
+    def _onFold(
+        self, slideId: str, rng: np.random.Generator, otherwise: tuple[float, float]
+    ) -> tuple[float, float]:
+        """Return a point on a measured fold of the slide, in microns."""
+        ys, xs = np.nonzero(self._foldMaps.load(slideId) == FOLD)
+        if not xs.size:
+            return otherwise
+        pick = int(rng.integers(xs.size))
+        return (xs[pick] + 0.5) * MAP_MPP, (ys[pick] + 0.5) * MAP_MPP
 
 
 class EpochSampler:

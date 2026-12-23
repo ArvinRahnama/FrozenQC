@@ -118,17 +118,18 @@ multilabel:
   - 4.0
   - 8.0
   zoomShares:
-  - 0.1
-  - 0.3
-  - 0.15
+  - 0.08
+  - 0.22
+  - 0.12
   - 0.2
-  - 0.15
-  - 0.1
+  - 0.22
+  - 0.16
   zooms:
   - 0.5
   - 2.0
+  - 4.0
   - 8.0
-  fusionCanvases: 60
+  fusionCanvases: 50
   voids:
     clearOd: 0.1
     minMicrons: 5.0

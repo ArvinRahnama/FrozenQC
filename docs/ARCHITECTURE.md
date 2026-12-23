@@ -51,7 +51,7 @@ teach that they are normal. Three checks mark them unknown instead: tissue much 
 view, clear gaps inside the section, and ink-coloured areas.
 
 Ice voids vanish in wide views, so ice there is labelled from maps measured beforehand at 1 um/px
-(`frozenqc ice-maps`).
+(`frozenqc label-maps`).
 
 ## Loss
 

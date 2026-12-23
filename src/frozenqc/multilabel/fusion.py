@@ -25,6 +25,8 @@ import torch
 import torch.nn.functional as functional
 
 from frozenqc.artifactseg.dataset import TileSpec
+from frozenqc.multilabel.foldmaps import FOLD
+from frozenqc.multilabel.labelmaps import LabelMapStore
 from frozenqc.multilabel.metrics import HistogramAccumulator, bestThresholds
 from frozenqc.multilabel.targets import MultiLabelCompositor
 from frozenqc.multilabel.taxonomy import TARGET_COUNT, bit, hiddenBits
@@ -110,8 +112,28 @@ class WideCanvases:
         cacheDir: Path,
         seed: int,
         settings: dict[str, Any],
+        zooms: Sequence[float],
+        tile: int,
+        foldMaps: LabelMapStore,
     ) -> None:
+        """Initialise the canvases.
+
+        Args:
+            specs: Positions they are centred on.
+            reader: Slide access.
+            compositor: Draws the artifacts.
+            cacheDir: Where canvases are kept.
+            seed: Seed of the drawing.
+            settings: Whatever else decides how a canvas looks.
+            zooms: Zooms the canvases will be viewed at.
+            tile: Side of a view. A canvas smaller than this at some zoom is shown in
+                its real surroundings, as the network is used to seeing.
+            foldMaps: Folds measured on the slides.
+        """
+        self._foldMaps = foldMaps
         self.specs = specs
+        self._wide = [zoom for zoom in zooms if CANVAS_PX * CANVAS_MPP / zoom < tile]
+        self._tile = tile
         self._reader = reader
         self._compositor = compositor
         self._seed = seed
@@ -124,15 +146,22 @@ class WideCanvases:
         """Return the number of canvases."""
         return len(self.specs)
 
-    def __getitem__(self, index: int) -> tuple[np.ndarray, np.ndarray, str]:
-        """Return ``(image, targets, patientId)``."""
+    def __getitem__(self, index: int) -> tuple[np.ndarray, np.ndarray, dict[float, np.ndarray], str]:
+        """Return ``(image, targets, surroundings by zoom, patientId)``."""
         spec = self.specs[index]
+        half = _MINED_MICRONS / 2 / self._reader.slides[spec.slideId].nativeMpp
+        centre = (spec.x + half, spec.y + half)
         names = [self._directory / f"{index:03d}_{part}.png" for part in ("image", "present", "unknown")]
         if not all(name.is_file() for name in names):
-            native = self._reader.slides[spec.slideId].nativeMpp
-            half = _MINED_MICRONS / 2 / native
-            image = self._reader.read(spec.slideId, spec.x + half, spec.y + half, CANVAS_PX, CANVAS_MPP)
-            tile = self._compositor.compose(image, CANVAS_MPP, np.random.default_rng([self._seed, index]))
+            image = self._reader.read(spec.slideId, *centre, CANVAS_PX, CANVAS_MPP)
+            folds = None
+            if self._foldMaps.has(spec.slideId):
+                native = self._reader.slides[spec.slideId].nativeMpp
+                left, top = (edge * native - CANVAS_PX * CANVAS_MPP / 2 for edge in centre)
+                folds = self._foldMaps.share(spec.slideId, FOLD, left, top, CANVAS_PX, CANVAS_MPP)
+            tile = self._compositor.compose(
+                image, CANVAS_MPP, np.random.default_rng([self._seed, index]), folds=folds, forEveryZoom=True
+            )
             self._directory.mkdir(parents=True, exist_ok=True)
             parts = (tile.image[..., ::-1], tile.targets[..., 0], tile.targets[..., 1])
             for name, part in zip(names, parts, strict=True):
@@ -141,7 +170,8 @@ class WideCanvases:
                 partial.replace(name)
         image = cv2.cvtColor(cv2.imread(str(names[0])), cv2.COLOR_BGR2RGB)
         present, unknown = (cv2.imread(str(name), cv2.IMREAD_UNCHANGED) for name in names[1:])
-        return image, np.stack([present, unknown], axis=-1), spec.patientId
+        around = {zoom: self._reader.read(spec.slideId, *centre, self._tile, zoom) for zoom in self._wide}
+        return image, np.stack([present, unknown], axis=-1), around, spec.patientId
 
 
 def tiledLogits(
@@ -185,6 +215,7 @@ def canvasEvidence(
     predict: Callable[[torch.Tensor, float], torch.Tensor],
     image: np.ndarray,
     targets: np.ndarray,
+    around: dict[float, np.ndarray],
     zooms: Sequence[float],
     tile: int,
     batch: int,
@@ -200,7 +231,15 @@ def canvasEvidence(
     for zoom in zooms:
         side = int(round(CANVAS_PX * CANVAS_MPP / zoom))
         view = image if side == CANVAS_PX else cv2.resize(image, (side, side), interpolation=cv2.INTER_AREA)
-        logits = tiledLogits(predict, view, zoom, tile, batch)[None]
+        if zoom in around:
+            # The canvas goes into the middle of the real view and only it is scored.
+            whole = around[zoom].copy()
+            edge = (whole.shape[0] - side) // 2
+            middle = slice(edge, edge + side)
+            whole[middle, middle] = view
+            logits = tiledLogits(predict, whole, zoom, tile, batch)[None, :, middle, middle]
+        else:
+            logits = tiledLogits(predict, view, zoom, tile, batch)[None]
         if side > _SCORE_PX:
             logits = functional.avg_pool2d(logits, side // _SCORE_PX)
         elif side < _SCORE_PX:

@@ -9,7 +9,7 @@ Purpose:
 
 from __future__ import annotations
 
-from pathlib import Path
+import dataclasses
 
 import cv2
 import numpy as np
@@ -76,55 +76,12 @@ def _hasTissue(
     return part.size > 0 and float((part < np.percentile(glance, 95) - 12).mean()) > 0.02
 
 
-class IceMapStore:
-    """Ice maps on disk, one per slide, separate for every rule setting."""
-
-    def __init__(self, cacheDir: Path, screen: CleanTileScreen, voids: VoidParameters) -> None:
-        import dataclasses
-
-        key = hashMapping(
-            {
-                "screen": [screen.solidDensity, screen.uncertainDensity, screen.vacuoleOpeningMicrons],
-                "voids": dataclasses.asdict(voids),
-                "mpp": [MEASURE_MPP, MAP_MPP],
-            }
-        )[:12]
-        self.directory = cacheDir / "multilabel" / "icemaps" / key
-        self._recent: dict[str, np.ndarray] = {}
-
-    def path(self, slideId: str) -> Path:
-        """Return where a slide's map is kept."""
-        return self.directory / f"{slideId}.png"
-
-    def has(self, slideId: str) -> bool:
-        """Return whether a slide has been measured."""
-        return self.path(slideId).is_file()
-
-    def write(self, slideId: str, iceMap: np.ndarray) -> None:
-        """Store a map; it appears only once complete."""
-        self.directory.mkdir(parents=True, exist_ok=True)
-        partial = self.directory / f"{slideId}.partial.png"
-        cv2.imwrite(str(partial), iceMap)
-        partial.replace(self.path(slideId))
-
-    def crop(self, slideId: str, leftUm: float, topUm: float, sizePx: int, mpp: float) -> np.ndarray:
-        """Return the labels under a view, by position in microns from the slide corner."""
-        iceMap = self._load(slideId)
-        steps = (np.arange(sizePx) + 0.5) * mpp
-        rows = ((topUm + steps) / MAP_MPP).astype(int)
-        columns = ((leftUm + steps) / MAP_MPP).astype(int)
-        inside = np.ix_(rows.clip(0, iceMap.shape[0] - 1), columns.clip(0, iceMap.shape[1] - 1))
-        values = iceMap[inside]
-        values[(rows < 0) | (rows >= iceMap.shape[0])] = 0
-        values[:, (columns < 0) | (columns >= iceMap.shape[1])] = 0
-        return values
-
-    def _load(self, slideId: str) -> np.ndarray:
-        if slideId not in self._recent:
-            if len(self._recent) >= 24:
-                self._recent.pop(next(iter(self._recent)))
-            iceMap = cv2.imread(str(self.path(slideId)), cv2.IMREAD_GRAYSCALE)
-            if iceMap is None:
-                raise FileNotFoundError(self.path(slideId))
-            self._recent[slideId] = iceMap
-        return self._recent[slideId]
+def iceMapKey(screen: CleanTileScreen, voids: VoidParameters) -> str:
+    """Return a digest of everything that decides an ice map."""
+    return hashMapping(
+        {
+            "screen": [screen.solidDensity, screen.uncertainDensity, screen.vacuoleOpeningMicrons],
+            "voids": dataclasses.asdict(voids),
+            "mpp": [MEASURE_MPP, MAP_MPP],
+        }
+    )[:12]

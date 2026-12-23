@@ -52,6 +52,7 @@ from frozenqc.preprocessing.marker import detectMarker
 ALL_BITS = (1 << TARGET_COUNT) - 1
 VOID_BIT = bit(VOID_CHANNEL)
 ICE_BIT = bit(ICE_CHANNEL)
+FOLD_BIT = bitsOf("fold")
 # Everything that is a statement about the tissue, and so unreadable under an
 # opaque deposit and meaningless where the tissue is gone.
 SECTION_BITS = sum(bit(item.id) for item in CLASSES if item.layer == "section") | VOID_BIT
@@ -109,7 +110,13 @@ class MultiLabelCompositor:
         self._voids = voids
 
     def compose(
-        self, image: np.ndarray, mpp: float, rng: np.random.Generator, ice: np.ndarray | None = None
+        self,
+        image: np.ndarray,
+        mpp: float,
+        rng: np.random.Generator,
+        ice: np.ndarray | None = None,
+        folds: np.ndarray | None = None,
+        forEveryZoom: bool = False,
     ) -> MultiLabelTile:
         """Return one labelled view built from a real one.
 
@@ -120,8 +127,12 @@ class MultiLabelCompositor:
             rng: Seeded generator; the same seed rebuilds the same view.
             ice: Ice labels measured at fine resolution, for views too wide to
                 measure them in. Without them ice is unknown there.
+            folds: How strongly each pixel is covered by a fold measured on the slide,
+                from 0 to 1. The edge of a strip, in between, is left unknown.
+            forEveryZoom: Label every class, also those this zoom does not show, because
+                the picture will be viewed at other zooms too.
         """
-        hidden = hiddenBits(mpp)
+        hidden = 0 if forEveryZoom else hiddenBits(mpp)
         generators = {
             **buildGenerators(mpp),
             "iceCrystal": TracedIceCrystalGenerator(mpp),
@@ -138,7 +149,7 @@ class MultiLabelCompositor:
             moved.append((name, mask))
         if moved:
             tissue = tissueMaskOf(result)
-        present, unknown = self._measure(result, tissue, mpp, ice)
+        present, unknown = self._measure(result, tissue, mpp, ice, folds)
         for name, mask in moved:
             self._mark(name, mask, present, unknown)
         for name in rest:
@@ -178,7 +189,12 @@ class MultiLabelCompositor:
         return drawn, mask
 
     def _measure(
-        self, image: np.ndarray, tissue: np.ndarray, mpp: float, ice: np.ndarray | None
+        self,
+        image: np.ndarray,
+        tissue: np.ndarray,
+        mpp: float,
+        ice: np.ndarray | None,
+        folds: np.ndarray | None,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Label the damage the source tissue already had, or mark it unknown."""
         present = np.zeros(tissue.shape, dtype=np.uint16)
@@ -197,8 +213,12 @@ class MultiLabelCompositor:
             unknown[ice == DISPUTED] |= ICE_BIT
         else:
             unknown |= ICE_BIT
-        suspicion = suspectBits(image, tissue, mpp)
-        unknown |= suspicion
+        unknown |= suspectBits(image, tissue, mpp)
+        if folds is not None:
+            unknown[folds > 0.1] |= FOLD_BIT
+            sure = folds > 0.6
+            present[sure] |= FOLD_BIT
+            unknown[sure] &= ~np.uint16(FOLD_BIT)
         return present, unknown
 
     @staticmethod

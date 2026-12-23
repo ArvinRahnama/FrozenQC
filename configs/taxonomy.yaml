@@ -12,9 +12,9 @@
 # labels     where training labels come from today. "synthetic" means drawn into real tissue;
 #            "measured" means an image rule. No class has expert labels yet.
 classes:
-  - {id: 0, name: fold, label: Tissue fold, family: sectioning, encoding: object, layer: section, hides: false, zoom: [0.25, 8.0],
+  - {id: 0, name: fold, label: Tissue fold, family: sectioning, encoding: object, layer: section, hides: false, zoom: [1.0, 8.0],
      scale: "50-2000 um", definition: "Tissue doubled over itself, giving a denser band whose structure continues on neither side.",
-     confounders: [dense cellular tumour, vessel wall], labels: [synthetic]}
+     confounders: [dense cellular tumour, vessel wall], labels: [measured, synthetic]}
   - {id: 1, name: darkSpot, label: Dark spot or stain blob, family: contamination, encoding: object, layer: above, hides: true, zoom: [0.25, 4.0],
      scale: "10-500 um", definition: "Opaque dark deposit such as stain precipitate or burnt material.",
      confounders: [pigment, necrotic debris], labels: [synthetic]}

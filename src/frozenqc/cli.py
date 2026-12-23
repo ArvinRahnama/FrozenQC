@@ -50,9 +50,9 @@ def _parser() -> argparse.ArgumentParser:
     grow.add_argument("--hold-out", nargs="+", default=[], metavar="PROJECT", help="organs never trained on")
     mine = add("mine", _mine, "Find tissue tiles that artifacts can be drawn into.")
     mine.add_argument("--limit", type=int)
-    ice = add("ice-maps", _iceMaps, "Measure ice damage on whole slides, as labels for wide views.")
-    ice.add_argument("--per-patient", type=int, default=1, help="slides per patient")
-    ice.add_argument("--workers", type=int, default=10)
+    maps = add("label-maps", _labelMaps, "Measure ice damage and folds on whole slides, as labels for wide views.")
+    maps.add_argument("--per-patient", type=int, default=1, help="slides per patient measured for ice")
+    maps.add_argument("--workers", type=int, default=10)
     fit = add("train", _train, "Fit the multi-label model.")
     fit.add_argument("--resume", action="store_true")
     test = add("evaluate", _evaluate, "Score a model on real tiles.")
@@ -165,7 +165,7 @@ def _mine(config: AppConfig, args: argparse.Namespace) -> None:
           f"{summary.totalTiles} tiles")
 
 
-def _iceMaps(config: AppConfig, args: argparse.Namespace) -> None:
+def _labelMaps(config: AppConfig, args: argparse.Namespace) -> None:
     from concurrent.futures import ThreadPoolExecutor
 
     import cv2
@@ -173,41 +173,49 @@ def _iceMaps(config: AppConfig, args: argparse.Namespace) -> None:
     from frozenqc.artifactseg.factory import buildCleanPoolStore, screenOf
     from frozenqc.data.slides import indexSlides
     from frozenqc.data.splits import loadSplit
-    from frozenqc.multilabel.icemaps import IceMapStore, measureSlide
+    from frozenqc.multilabel.foldmaps import FoldParameters, measureSlideFolds
+    from frozenqc.multilabel.icemaps import measureSlide
+    from frozenqc.multilabel.train import buildFoldMaps, buildIceMaps
     from frozenqc.wsi.reader import OpenSlideReader
 
     split = loadSplit()
     pool = buildCleanPoolStore(config)
     mined = set(pool.slideIdsWithTiles())
     screen = screenOf(config.artifactSeg)
-    store = IceMapStore(config.paths.cacheDir, screen, config.multilabel.voids)
-    wanted = []
+    ice, folds = buildIceMaps(config), buildFoldMaps(config)
+    jobs = []
     for arm in ("validation", "train"):
         members = split.patients(arm)
         for patient in indexSlides(config.paths.slideRoots).patients:
             if patient.patientId in members:
                 slides = [s for s in patient.slides if s.slideId in mined]
-                wanted += slides[: args.per_patient]
-    todo = [slide for slide in wanted if not store.has(slide.slideId)]
-    print(f"{len(wanted)} slides, {len(wanted) - len(todo)} already measured", flush=True)
+                # Folds take a tenth of a second and ice half a minute.
+                jobs += [("folds", s) for s in slides if not folds.has(s.slideId)]
+                jobs += [("ice", s) for s in slides[: args.per_patient] if not ice.has(s.slideId)]
+    jobs.sort(key=lambda job: job[0] != "folds")
+    print(f"{len(jobs)} maps to measure", flush=True)
     cv2.setNumThreads(1)
 
-    def measure(slide) -> str | None:
-        record = pool.load(slide.slideId)
+    def measure(job) -> str | None:
+        kind, slide = job
+        native = float(pool.load(slide.slideId)["nativeMpp"])
         try:
             with OpenSlideReader().open(slide.slidePath) as handle:
-                store.write(slide.slideId, measureSlide(handle, float(record["nativeMpp"]), screen, config.multilabel.voids))
+                if kind == "folds":
+                    folds.write(slide.slideId, measureSlideFolds(handle, native, FoldParameters()))
+                else:
+                    ice.write(slide.slideId, measureSlide(handle, native, screen, config.multilabel.voids))
         except (OSError, ResearchPlatformError) as error:
             return f"{slide.slideId}: {error}"
         return None
 
     started = time.time()
     with ThreadPoolExecutor(max(1, args.workers)) as workers:
-        for number, problem in enumerate(workers.map(measure, todo), 1):
+        for number, problem in enumerate(workers.map(measure, jobs), 1):
             if problem:
                 print("failed:", problem, flush=True)
-            if number % 20 == 0 or number == len(todo):
-                print(f"{number}/{len(todo)} after {(time.time() - started) / 60:.1f} min", flush=True)
+            if number % 50 == 0 or number == len(jobs):
+                print(f"{number}/{len(jobs)} after {(time.time() - started) / 60:.1f} min", flush=True)
 
 
 def _train(config: AppConfig, args: argparse.Namespace) -> None:

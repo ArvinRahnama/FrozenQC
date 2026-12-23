@@ -128,7 +128,9 @@ def test_whatAViewCannotShowIsUnknownNotAbsent(tissue: np.ndarray) -> None:
     unseen = bitsOf("outOfFocus", "iceCrystal", "compression", "chatter") | VOID_BIT
     assert (wide.targets[..., 1] & unseen == unseen).all()
     assert not wide.targets[..., 0].ravel()[0] & unseen
-    assert hiddenBits(0.5) == 0
+    assert hiddenBits(1.0) == 0 and hiddenBits(0.5) == bitsOf("fold")
+    shared = compositor().compose(tissue, 0.5, np.random.default_rng(1), forEveryZoom=True)
+    assert not (shared.targets[..., 1] & bitsOf("fold")).all()
 
 
 def test_wideViewsTakeIceLabelsMeasuredCloseUp(tissue: np.ndarray) -> None:
@@ -172,3 +174,57 @@ def test_drawnFoldsAreDarkSharpAndLabelledWhereTheyAre(tissue: np.ndarray, mpp: 
         assert np.abs(image[away].astype(int) - tissue[away]).mean() < 2
         return
     raise AssertionError("no suitable fold drawn")
+
+
+def sectionWithStrip(gap: bool = False) -> np.ndarray:
+    """An overview at 8 um per pixel: a section, one dark diagonal strip, one round dark patch."""
+    rng = np.random.default_rng(0)
+    image = np.full((400, 400, 3), 244, dtype=np.float32)
+    image[40:360, 40:360] = (205, 150, 190)
+    image[40:360, 40:360] += rng.normal(0, 6, (320, 320, 1))
+    strip = np.zeros((400, 400), np.uint8)
+    cv2.line(strip, (90, 100), (250, 220), 1, 9)
+    cv2.circle(strip, (290, 100), 22, 1, -1)
+    image[strip > 0] = image[strip > 0] ** 2 / 244
+    if gap:
+        image[40:46, 40:360] = (150, 80, 130)
+    return image.clip(0, 255).astype(np.uint8)
+
+
+def test_aLongDarkStripIsAFoldAndARoundPatchIsDoubtful() -> None:
+    from frozenqc.multilabel.foldmaps import DOUBTFUL, FOLD, FoldParameters, measureFolds
+
+    found = measureFolds(sectionWithStrip(gap=True), 8.0, FoldParameters())
+    assert found[160, 170] == FOLD and found[100, 290] == DOUBTFUL
+    assert not (found[60:360, 45:80] == FOLD).any()
+    # The dark rim of a section has glass on one side and is not called a fold.
+    assert not (found[36:52] == FOLD).any()
+
+
+def test_measuredFoldsBecomeLabelsWithAnUnknownEdge(tissue: np.ndarray) -> None:
+    maker = MultiLabelCompositor(CompositionPolicy({"fold": 1.0}, 1, 1, 1.0), CleanTileScreen(), VoidParameters())
+    folds = np.zeros((SIZE, SIZE), dtype=np.float32)
+    folds[100:140], folds[95:100], folds[140:145] = 1.0, 0.4, 0.4
+    targets = maker.compose(tissue, 4.0, np.random.default_rng(0), folds=folds).targets & bitsOf("fold")
+    assert targets[120, 50].tolist() == [bitsOf("fold"), 0]
+    assert targets[97, 50].tolist() == [0, bitsOf("fold")]
+    assert targets[30, 50].tolist() == [0, 0]
+
+
+def test_labelMapsAreReadAtTheRightPlaceAtAnyZoom(tmp_path) -> None:
+    from frozenqc.multilabel.labelmaps import LabelMapStore
+
+    store = LabelMapStore(tmp_path, 8.0)
+    labels = np.zeros((100, 120), dtype=np.uint8)
+    labels[40:60, 50:90] = 1
+    store.write("S", labels)
+    # The marked box spans 400-720 um across and 320-480 um down.
+    for mpp in (1.0, 2.0, 5.0):
+        side = 200
+        left, top = 560 - side * mpp / 2, 400 - side * mpp / 2
+        for view in (store.crop("S", left, top, side, mpp), store.share("S", 1, left, top, side, mpp) > 0.5):
+            ys, xs = np.nonzero(view)
+            box = [left + xs.min() * mpp, top + ys.min() * mpp, left + (xs.max() + 1) * mpp, top + (ys.max() + 1) * mpp]
+            inside = [max(400, left), max(320, top), min(720, left + side * mpp), min(480, top + side * mpp)]
+            assert np.allclose(box, inside, atol=mpp + 0.6)
+    assert not store.crop("S", -5000, -5000, 50, 1.0).any()
