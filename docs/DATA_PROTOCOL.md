@@ -83,6 +83,9 @@ frozenqc gdc-download --root dataset --window 00:00-05:00
 Complete slides are fetched with gdc-client, the tool the NIH provides. With `--window` the download keeps to those
 hours, pauses, and continues the next night. Files are checked against the portal's checksum.
 
+`scripts/schedule_download.ps1` sets this up as a nightly Windows task. The task looks for the project by itself, so the
+project folder may be renamed. After moving it to another place, run the script again.
+
 Once the slides are there:
 
 ```bash
