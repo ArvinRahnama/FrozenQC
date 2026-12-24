@@ -196,11 +196,17 @@ def test_downloadsKeepToTheirHours(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         gdc.DailyWindow.parse("4am")
 
     tool = tmp_path / "gdc-client"
-    started = []
+    started, folders = [], []
     real = subprocess.Popen
+    incoming = tmp_path / "incoming"
+    broken = "3f90256b-1386-4e10-a5a2-c372e45f2538"
+    touch(incoming, f"{broken}/b.svs.partial")
+    touch(incoming, "1/a.svs.partial")
 
     def popen(command, **options):
         if command[0] == str(tool.resolve()):
+            folders.append(Path(options["env"]["TEMP"]))
+            (incoming / "gdc-client.log").write_text(f"2026-01-01 04:00:00,0: ERROR: {broken}: File checksum is invalid\n")
             started.append(real([sys.executable, "-c", "import time; time.sleep(60)"], **options))
             return started[-1]
         return real(command, **options)
@@ -208,8 +214,12 @@ def test_downloadsKeepToTheirHours(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(subprocess, "Popen", popen)
     answers = iter([True, False])
     slide = gdc.RemoteSlide("1", "a.svs", "0", 10**6, "TCGA-X", "P", "S")
-    gdc.runClient([slide], tmp_path / "incoming", tool, 2, lambda: next(answers))
+    damaged = gdc.RemoteSlide(broken, "b.svs", "0", 10**6, "TCGA-X", "P", "S")
+    gdc.runClient([slide, damaged], incoming, tool, 2, lambda: next(answers))
     assert started[0].poll() is not None
+    # Its temporary files stay on the disk of the slides, and only the damaged slide is dropped.
+    assert folders == [(incoming / "tmp").resolve()]
+    assert (incoming / "1" / "a.svs.partial").is_file() and not (incoming / broken).exists()
     assert (tmp_path / "incoming" / "manifest.txt").read_text().splitlines()[1] == "1\ta.svs\t0\t1000000\treleased"
 
 

@@ -17,7 +17,9 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -39,6 +41,8 @@ FILES_URL = "https://api.gdc.cancer.gov/files"
 _CHUNK = 1 << 20
 # Outside TCGA a file name does not tell how the tissue was kept; the portal does.
 _FROZEN_METHODS = frozenset({"Frozen", "Snap Frozen", "OCT"})
+# What gdc-client reports when all of a slide is there but some of it is wrong.
+_DAMAGED = re.compile(r"ERROR: ([0-9a-f-]+): File checksum is invalid")
 
 
 @dataclass(frozen=True, slots=True)
@@ -272,20 +276,29 @@ def runClient(
 ) -> None:
     """Let gdc-client fetch some slides in full; stop it when time is up.
 
-    What it has fetched of an unfinished slide stays and is continued next time.
+    What it has fetched of an unfinished slide stays and is continued next time. A slide
+    that arrived damaged is dropped, because continuing it would never repair it.
     """
     incoming.mkdir(parents=True, exist_ok=True)
+    # The tool swaps its records of progress through the temporary folder. On Windows that
+    # fails if the folder is on another drive, and a broken connection then ruins the slide.
+    scratch = incoming / "tmp"
+    shutil.rmtree(scratch, ignore_errors=True)
+    scratch.mkdir(exist_ok=True)
+    log = incoming / "gdc-client.log"
+    alreadySaid = log.stat().st_size if log.is_file() else 0
     manifest = incoming / "manifest.txt"
     _writeClientManifest(slides, manifest)
     command = [
         str(tool.resolve()), "download", "-m", str(manifest.resolve()), "-d", str(incoming.resolve()),
-        "-n", str(connections), "--retry-amount", "10", "--wait-time", "10", "--color_off",
-        "--log-file", str((incoming / "gdc-client.log").resolve()),
+        "-n", str(connections), "--retry-amount", "3", "--wait-time", "10", "--color_off",
+        "--log-file", str(log.resolve()),
     ]
     windows = sys.platform == "win32"
     process = subprocess.Popen(
         command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         creationflags=subprocess.CREATE_NO_WINDOW if windows else 0,
+        env={**os.environ, **dict.fromkeys(("TEMP", "TMP", "TMPDIR"), str(scratch.resolve()))},
     )
     try:
         while process.poll() is None:
@@ -303,6 +316,20 @@ def runClient(
             else:
                 process.terminate()
             process.wait(30)
+        _dropDamaged(slides, incoming, log, alreadySaid)
+
+
+def _dropDamaged(slides: list[RemoteSlide], incoming: Path, log: Path, start: int) -> None:
+    """Remove slides whose checksum the tool found wrong, so that they are fetched afresh."""
+    if not log.is_file():
+        return
+    with log.open("rb") as stream:
+        stream.seek(start)
+        damaged = set(_DAMAGED.findall(stream.read().decode(TEXT_ENCODING, "replace")))
+    for slide in slides:
+        if slide.fileId in damaged and not (incoming / slide.fileId / slide.fileName).is_file():
+            _logger.warning("%s arrived damaged and is fetched again.", slide.fileName)
+            shutil.rmtree(incoming / slide.fileId, ignore_errors=True)
 
 
 def _writeClientManifest(slides: list[RemoteSlide], path: Path) -> None:
