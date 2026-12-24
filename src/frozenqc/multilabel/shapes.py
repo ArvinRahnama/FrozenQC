@@ -1,10 +1,10 @@
-"""Removing findings whose size or shape the artifact cannot have.
+"""Removing findings too small to be the artifact they claim to be.
 
 Purpose:
     A network judges pixels and now and then marks a few that make no sense together: a
-    fold the size of three cells, or a blurred patch smaller than what could be told to
-    be blurred. Sizes come from the taxonomy. Folds are also asked to be long and
-    narrow, or large.
+    fold the size of a cell, or a blurred patch smaller than what could be told to be
+    blurred. Sizes come from the taxonomy. Stricter sizes for folds and fragments, and
+    asking folds to be long and narrow, were tried and took away true findings.
 """
 
 from __future__ import annotations
@@ -14,20 +14,15 @@ from concurrent.futures import ThreadPoolExecutor
 import cv2
 import numpy as np
 
-from frozenqc.multilabel.taxonomy import CHANNEL_NAMES, CLASSES, bit
+from frozenqc.multilabel.taxonomy import CLASSES, bit
 
 # Classes processed side by side. Each needs a label image of four bytes per pixel,
 # so this is bounded by memory, not by cores.
 CLASS_THREADS = 3
-_FOLD = CHANNEL_NAMES.index("fold")
-_FOLD_LENGTH_MICRONS = 150.0
-_FOLD_ASPECT = 2.0
-# A crumpled corner is no strip. Beyond this area any shape is believed.
-_FOLD_ANY_SHAPE_MICRONS2 = 60_000.0
 
 
 def implausible(mask: np.ndarray, channel: int, mpp: float) -> np.ndarray | None:
-    """Return the regions of one class that are too small or wrongly shaped.
+    """Return the regions of one class that are too small.
 
     Args:
         mask: Boolean map of the class.
@@ -39,18 +34,9 @@ def implausible(mask: np.ndarray, channel: int, mpp: float) -> np.ndarray | None
     """
     if not mask.any():
         return None
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
     area = stats[:, cv2.CC_STAT_AREA] * mpp**2
     wrong = area < CLASSES[channel].smallest
-    if channel == _FOLD:
-        for index in np.flatnonzero(~wrong & (area < _FOLD_ANY_SHAPE_MICRONS2)):
-            if index == 0:
-                continue
-            x, y, w, h = stats[index, :4]
-            points = np.argwhere(labels[y : y + h, x : x + w] == index).astype(np.float32)
-            length, width = sorted(cv2.minAreaRect(points)[1], reverse=True)
-            length, width = length + 1.0, width + 1.0
-            wrong[index] = length * mpp < _FOLD_LENGTH_MICRONS or length < _FOLD_ASPECT * width
     wrong[0] = False
     return wrong[labels] if wrong.any() else None
 

@@ -409,9 +409,9 @@ class MultiLabelConfig:
         encoder: Encoder name in segmentation-models-pytorch.
         decoder: ``unet`` or ``unetplusplus``.
         pretrained: Start the encoder from ImageNet weights.
-        initFrom: Optional weights file of the single-label baseline to start encoder
-            and decoder from. Recorded with the run, because it changes what a
-            comparison with that baseline means.
+        initFrom: Optional weights file of another model to continue from, with the same
+            encoder and decoder. Recorded with the run: models are only comparable if
+            what they started from had seen as much.
         voidHead: Also outline individual ice voids.
         zoomConditioning: Tell the network the zoom of each view.
         dropout: Channel dropout before the heads.
@@ -434,7 +434,9 @@ class MultiLabelConfig:
         wildTilesPerSlide: Positions per slide on slides too damaged to draw into.
         epochs: Training epochs.
         batchSize: Views per step.
-        viewsPerCanvas: Close views cut from one canvas; batchSize is a multiple of it.
+        viewsPerCanvas: Close views cut from one canvas, each used in another step.
+        canvasesKept: Canvases that wait in memory to be mixed; each takes 8 MB.
+        aimedViews: Share of training views placed on an artifact, all classes alike.
         loaderThreads: Views prepared at the same time.
         learningRate: Peak learning rate.
         weightDecay: Weight decay.
@@ -487,7 +489,9 @@ class MultiLabelConfig:
     wildTilesPerSlide: int = 12
     epochs: int = 30
     batchSize: int = 6
-    viewsPerCanvas: int = 3
+    viewsPerCanvas: int = 4
+    canvasesKept: int = 64
+    aimedViews: float = 0.33
     loaderThreads: int = 10
     learningRate: float = 3e-4
     weightDecay: float = 1e-3
@@ -529,8 +533,10 @@ class MultiLabelConfig:
             raise ConfigurationError(
                 "multilabel.outputMpp must be a whole multiple of multilabel.mpp."
             )
-        if self.batchSize % self.viewsPerCanvas:
-            raise ConfigurationError("multilabel.batchSize must be a multiple of multilabel.viewsPerCanvas.")
+        if self.canvasesKept < self.batchSize:
+            raise ConfigurationError("multilabel.canvasesKept must be at least multilabel.batchSize.")
+        if not 0.0 <= self.aimedViews <= 1.0:
+            raise ConfigurationError("multilabel.aimedViews must lie between 0 and 1.")
         if len(self.decoderWidths) != 5:
             raise ConfigurationError("multilabel.decoderWidths needs five numbers.")
         if any(not 0.0 < weight < 1.0 for weight in self.missWeights.values()):

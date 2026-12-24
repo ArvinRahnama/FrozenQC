@@ -86,8 +86,11 @@ def main() -> None:
     shown = [name for name in results if results[name]["canvases"] == key]
     print("canvases", key)
     for name in shown:
-        shaped = np.mean([after for _, after in results[name]["shapes"].values()])
-        print(f"{name}: mean Dice {results[name]['macroDice']:.3f}, with shape rules {shaped:.3f}, AP {results[name]['macroAp']:.3f}")
+        before, after = np.mean(list(results[name]["shapes"].values()), axis=0)
+        print(
+            f"{name}: mean Dice {results[name]['macroDice']:.3f}, AP {results[name]['macroAp']:.3f}; "
+            f"scored on halves, shape rules change it from {before:.3f} to {after:.3f}"
+        )
     print(f"{'':14s}patients " + " ".join(f"{name[-10:]:>24s}" for name in shown))
     for channel, name in enumerate(TARGET_NAMES):
         classes = [results[model]["classes"][channel] for model in shown]

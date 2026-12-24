@@ -76,8 +76,8 @@ dark.
    ice stays in. Ink is included and a 100 um margin kept.
 2. Views run from the widest to the closest, each hearing from the one before. The closest walks the slide row by
    row, and finished rows are combined with the wide answers.
-3. Statements about tissue under ink or debris are withdrawn. Findings of impossible size are dropped, and small folds
-   have to be long and narrow (`shapes.py`).
+3. Statements about tissue under ink or debris are withdrawn. Findings too small to be what
+   they claim are dropped (`shapes.py`).
 4. Masks are written at 2 um/px by default. Each mask pixel maps to slide coordinates by one factor, stored in
    `summary.json`.
 

@@ -160,6 +160,69 @@ nothing here and may not be worth keeping.
 On the graded tiles the model is no better than before (ice recall 0.75, precision 0.67). They show the closest
 view alone and are too noisy to rank models (P1).
 
+### P7. Do the usual tricks at test time help?
+
+The model of P6 on the same 50 canvases, nothing trained again:
+
+| | Mean Dice |
+| --- | ---: |
+| As it is | 0.751 |
+| Average over four orientations, about four times slower | 0.756 |
+| Average over two checkpoints | 0.755 |
+
+**Result: not worth it.** The gain is smaller than the uncertainty. The exercise showed something else: on these
+canvases staining defects rested on one patient and compression on three. Their scores meant little.
+
+### P8. A stronger network and eight changes to the training
+
+First the test was repaired. It now has 96 canvases in which the artifacts are dealt out in turn, so that every
+class occurs with 13 patients or more. The model of P6 scores 0.748 on it.
+
+Then everything thought to help was changed at once: more practice on weak classes, a cost of misses per class, the
+slide's own colours as an input, doubt where an earlier model disagrees with the labels, answers of the wide view
+as an input to the close one, steadiness on unlabelled tissue, and rules on size and shape. Two networks were
+trained alike, from scratch, for 16 rounds of 4,800 views.
+
+| Class | Patients | P6 | New, large (EfficientNetV2-S) | New, small (EfficientNet-B0) |
+| --- | ---: | ---: | ---: | ---: |
+| fold | 27 | 0.43 [0.27, 0.53] | 0.22 [0.12, 0.33] | 0.30 [0.19, 0.41] |
+| darkSpot | 22 | 0.95 [0.93, 0.96] | 0.28 [0.14, 0.43] | 0.27 [0.12, 0.43] |
+| foreignObject | 22 | 0.88 [0.78, 0.94] | 0.20 [0.08, 0.36] | 0.30 [0.13, 0.49] |
+| bubbleEdge | 22 | 0.90 [0.82, 0.96] | 0.54 [0.40, 0.66] | 0.60 [0.46, 0.71] |
+| outOfFocus | 22 | 0.79 [0.70, 0.84] | 0.55 [0.42, 0.65] | 0.56 [0.42, 0.65] |
+| iceCrystal | 56 | 0.89 [0.86, 0.91] | 0.85 [0.82, 0.88] | 0.85 [0.81, 0.88] |
+| tear | 13 | 0.91 [0.83, 0.96] | 0.31 [0.13, 0.49] | 0.61 [0.42, 0.74] |
+| markingDye | 23 | 0.91 [0.84, 0.95] | 0.64 [0.50, 0.73] | 0.70 [0.56, 0.79] |
+| fragmentation | 22 | 0.73 [0.67, 0.79] | 0.58 [0.46, 0.67] | 0.49 [0.35, 0.59] |
+| chatter | 22 | 0.86 [0.78, 0.91] | 0.48 [0.37, 0.57] | 0.48 [0.37, 0.57] |
+| compression | 22 | 0.05 [0.03, 0.07] | 0.09 [0.05, 0.13] | 0.08 [0.03, 0.13] |
+| bloodPooling | 22 | 0.92 [0.87, 0.96] | 0.73 [0.59, 0.85] | 0.82 [0.72, 0.90] |
+| stainDefect | 22 | 0.50 [0.35, 0.62] | 0.23 [0.17, 0.32] | 0.25 [0.18, 0.33] |
+| iceVoid | 57 | 0.76 [0.72, 0.79] | 0.70 [0.65, 0.75] | 0.68 [0.62, 0.72] |
+| **Mean of 13** | | **0.748** | **0.438** | **0.485** |
+
+Dice with 95% intervals over patients. One seed each.
+
+**This comparison was not fair and decides nothing about the network or the changes.** The model of P6 did not start
+from scratch. It continued the artifact network of the prior project, which had been trained on drawn artifacts for
+37 rounds of 12,660 tiles, and then saw 96,000 views more: about 560,000 in all. The two new networks started from
+photographs and saw 77,000. That they are worse shows how much training this takes, and no more. The mistake was
+noticed only afterwards, from the first round of P6 being better than the last of the new ones.
+
+On real folds the large network marked 24% of GrandQC's folds on TCGA-15-1446 against 34% for P6, 5% against 19% on
+TCGA-26-6174 and 2% against 5% on TCGA-76-6285.
+
+A weakness of the new training did turn up on the way. Each step took three views from each of two canvases, so it
+showed two pieces of tissue where P6 had seen eight. Mixing the canvases over the steps raised the validation average
+precision of a short run from scratch (three rounds of 3,600 views, small network, one seed) from 0.332 to 0.407,
+with a quarter fewer steps. This is now the way views are cut.
+
+**The rules on size and shape do not help either.** Scored the same way with and without them (weights from one half
+of the patients, applied to the other), mean Dice went from 0.749 to 0.745 for P6, 0.466 to 0.461 for the large network and
+0.517 to 0.514 for the small one. All three lost most on folds, 0.02 to 0.05, and fragmentation lost 0.02 to 0.03. No
+class gained more than 0.01. The rule on the shape of folds was therefore removed, and folds and fragments are only
+dropped below 400 um2, as before.
+
 **The lesson of P1 to P6:** artifacts measured on real tissue transfer to real slides (ice, folds). Drawn ones do
 so only sometimes (focus did, folds did not). Every class trained on drawings alone has to be checked on real
 examples before it is trusted.

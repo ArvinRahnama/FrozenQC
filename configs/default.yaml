@@ -153,7 +153,9 @@ multilabel:
   wildTilesPerSlide: 12
   epochs: 30
   batchSize: 6
-  viewsPerCanvas: 3
+  viewsPerCanvas: 4
+  canvasesKept: 64
+  aimedViews: 0.33
   loaderThreads: 10
   learningRate: 0.0003
   weightDecay: 0.001

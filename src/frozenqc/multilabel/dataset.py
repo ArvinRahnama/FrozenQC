@@ -28,7 +28,7 @@ from frozenqc.multilabel.foldmaps import FOLD, MAP_MPP
 from frozenqc.multilabel.labelmaps import LabelMapStore
 from frozenqc.multilabel.reference import ReferenceStore
 from frozenqc.multilabel.targets import MultiLabelCompositor
-from frozenqc.multilabel.taxonomy import VOID_ZOOM, bitsOf, hiddenBits
+from frozenqc.multilabel.taxonomy import TARGET_COUNT, VOID_ZOOM, bitsOf, hiddenBits
 from frozenqc.multilabel.views import GLASS, MAX_ENLARGEMENT, ViewReader
 
 # Half an octave either way, so the network meets every zoom and not six of them.
@@ -39,6 +39,8 @@ _POSITION_JITTER = 0.35
 _MINED_MICRONS = 256.0
 # A canvas is this many views wide and high.
 CANVAS_VIEWS = 2
+# Close views start at multiples of this, so that they line up with their context.
+CUT_STEP = 4
 # Real folds are rare enough to be missed by chance. This share of the training
 # canvases wide enough to show one is placed on one, and some are placed where an
 # earlier model saw folds that are not there.
@@ -260,6 +262,105 @@ def dealtClasses(turn: int, hidden: int, count: int = 3) -> tuple[str, ...]:
     """
     visible = [name for name in _DEALING_ORDER if not hidden & bitsOf(name)]
     return tuple(visible[(turn * count + step) % len(visible)] for step in range(min(count, len(visible))))
+
+
+def artifactPlaces(targets: np.ndarray, rng: np.random.Generator, most: int = 16) -> dict[int, np.ndarray]:
+    """Return a few random points, as rows and columns, on every class that is present."""
+    present = targets[..., 0] & ~targets[..., 1]
+    places = {}
+    for channel in range(TARGET_COUNT):
+        spots = np.flatnonzero(present & np.uint16(1 << channel))
+        if spots.size:
+            chosen = spots[rng.integers(0, spots.size, min(most, spots.size))]
+            places[channel] = np.stack(np.unravel_index(chosen, present.shape), axis=1)
+    return places
+
+
+class ViewFeed:
+    """Cuts training views so that every step sees many different pieces of tissue.
+
+    Preparing a canvas is slow, so each is used several times. Were its views used in the
+    same step, a step would show one or two pieces of tissue, and a network learns little
+    from that. So canvases wait in a pool, and each step takes one view from each of
+    several of them.
+
+    Small artifacts cover little of a canvas. Some views are therefore placed on an
+    artifact, with every class that is present being equally likely, however small it is.
+
+    Yields ``(batch, corners)``, where a corner is ``(canvas, y, x)``.
+    """
+
+    def __init__(
+        self, canvases: ThreadedLoader, sampler: EpochSampler, batchSize: int, uses: int, kept: int,
+        aimed: float, viewPx: int, seed: int,
+    ) -> None:
+        """Initialise the feed.
+
+        Args:
+            canvases: Yields one canvas at a time.
+            sampler: Tells the epoch.
+            batchSize: Views per step.
+            uses: Views taken from one canvas in total.
+            kept: Canvases waiting in the pool.
+            aimed: Share of views placed on an artifact.
+            viewPx: Side of a view.
+            seed: Seed of the random draws.
+        """
+        self._canvases = canvases
+        self._sampler = sampler
+        self._batchSize = batchSize
+        self._uses = uses
+        self._kept = max(kept, batchSize)
+        self._aimed = aimed
+        self._viewPx = viewPx
+        self._seed = seed
+
+    def __len__(self) -> int:
+        """Return the number of steps in an epoch."""
+        return len(self._canvases) * self._uses // self._batchSize
+
+    def __iter__(self) -> Iterator[tuple[CanvasBatch, list[tuple[int, int, int]]]]:
+        """Yield the steps of an epoch."""
+        rng = np.random.default_rng([self._seed, self._sampler.epoch, 11])
+        pool: list[list[Any]] = []
+        owed = steps = 0
+        for canvas in self._canvases:
+            pool.append([canvas, artifactPlaces(canvas.targets, rng), self._uses])
+            if len(pool) <= self._kept:
+                continue
+            # From here on, as many views leave the pool as canvases bring in.
+            owed += self._uses
+            while owed >= self._batchSize and steps < len(self):
+                owed -= self._batchSize
+                steps += 1
+                yield self._step(pool, rng)
+        while steps < len(self):
+            steps += 1
+            yield self._step(pool, rng)
+
+    def _step(
+        self, pool: list[list[Any]], rng: np.random.Generator
+    ) -> tuple[CanvasBatch, list[tuple[int, int, int]]]:
+        """Take one view from each of several canvases."""
+        # Those with most uses left go first, so that none is left over at the end.
+        order = sorted(range(len(pool)), key=lambda row: (-pool[row][2], rng.random()))[: self._batchSize]
+        corners = [(item, *self._corner(pool[row][1], rng)) for item, row in enumerate(order)]
+        batch = collate([pool[row][0] for row in order])
+        for row in order:
+            pool[row][2] -= 1
+        pool[:] = [entry for entry in pool if entry[2] > 0]
+        return batch, corners
+
+    def _corner(self, places: dict[int, np.ndarray], rng: np.random.Generator) -> tuple[int, int]:
+        """Return the upper left corner of a view, on an artifact or anywhere."""
+        reach = (CANVAS_VIEWS - 1) * self._viewPx
+        corner = rng.integers(0, reach + 1, 2)
+        if places and rng.random() < self._aimed:
+            points = places[int(rng.choice(sorted(places)))]
+            # The artifact may lie anywhere in the view, not always in its middle.
+            corner = points[int(rng.integers(len(points)))] - rng.integers(0, self._viewPx, 2)
+        y, x = (int(np.clip(edge, 0, reach)) // CUT_STEP * CUT_STEP for edge in corner)
+        return y, x
 
 
 class EpochSampler:

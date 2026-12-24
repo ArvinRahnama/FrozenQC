@@ -262,3 +262,53 @@ def test_threadsKeepTheOrderAndPassOnErrors() -> None:
     assert list(sampled) == [[10, 11, 12, 13], [14, 15, 16, 17]] and len(sampled) == 2
     with pytest.raises(ValueError, match="broken item"):
         list(ThreadedLoader(Squares(), 1, 2, sampler=[1, "broken", 2], join=list))
+
+
+class Canvases:
+    """Tissue with one small spot in a corner, and wide ice in half of it."""
+
+    def __len__(self) -> int:
+        return 100
+
+    def __getitem__(self, key: tuple[int, int]) -> object:
+        from frozenqc.multilabel.dataset import CanvasSample
+
+        targets = np.zeros((128, 128, 2), dtype=np.uint16)
+        targets[:, :64, 0] = bitsOf("iceCrystal")
+        targets[100:103, 120:123, 0] = bitsOf("darkSpot")
+        # Marked, but unknown at the same time: nothing to aim at.
+        targets[0, 0] = bitsOf("tear")
+        picture = np.zeros((64, 64, 3), dtype=np.uint8)
+        return CanvasSample(
+            np.zeros((128, 128, 3), dtype=np.uint8), targets, picture, 1.0, 0,
+            np.zeros((5, 3), dtype=np.uint8), str(key[1]),
+        )
+
+
+def test_everyStepSeesManyPiecesOfTissueAndSmallArtifactsAreShown() -> None:
+    from collections import Counter
+
+    from frozenqc.multilabel.dataset import ThreadedLoader, ViewFeed
+
+    class Order(list):
+        epoch = 0
+
+    def steps(aimed: float) -> list:
+        order = Order((0, index) for index in range(30))
+        canvases = ThreadedLoader(Canvases(), 1, 3, order, join=lambda items: items[0])
+        feed = ViewFeed(canvases, order, 8, 4, 12, aimed, 64, seed=3)
+        found = [(batch.patients, corners) for batch, corners in feed]
+        assert len(found) == len(feed) == 15
+        return found
+
+    aimed, blind = steps(1.0), steps(0.0)
+    assert aimed == steps(1.0)
+    for found in (aimed, blind):
+        assert all(len(set(patients)) == 8 for patients, _ in found)
+        assert set(Counter(name for patients, _ in found for name in patients).values()) == {4}
+        assert all(0 <= edge <= 64 and edge % 4 == 0 for _, corners in found for _, *place in corners for edge in place)
+
+    def shown(found: list) -> float:
+        return np.mean([y <= 100 < y + 64 and x <= 120 < x + 64 for _, corners in found for _, y, x in corners])
+
+    assert shown(aimed) > 0.45 > 0.3 > shown(blind)

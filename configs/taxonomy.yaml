@@ -13,7 +13,7 @@
 # labels     where training labels come from today. "synthetic" means drawn into real tissue;
 #            "measured" means an image rule. No class has expert labels yet.
 classes:
-  - {id: 0, name: fold, label: Tissue fold, family: sectioning, encoding: object, layer: section, hides: false, zoom: [1.0, 8.0], smallest: 3000,
+  - {id: 0, name: fold, label: Tissue fold, family: sectioning, encoding: object, layer: section, hides: false, zoom: [1.0, 8.0], smallest: 400,
      scale: "50-2000 um", definition: "Tissue doubled over itself, giving a denser band whose structure continues on neither side.",
      confounders: [dense cellular tumour, vessel wall], labels: [measured, synthetic]}
   - {id: 1, name: darkSpot, label: Dark spot or stain blob, family: contamination, encoding: object, layer: above, hides: true, zoom: [0.25, 4.0], smallest: 30,
@@ -37,7 +37,7 @@ classes:
   - {id: 7, name: markingDye, label: Marking dye or ink, family: contamination, encoding: object, layer: section, hides: true, zoom: [0.25, 8.0], smallest: 600,
      scale: "20-10000 um", definition: "Dye or ink applied to the specimen or the glass.",
      confounders: [saturated haematoxylin], labels: [synthetic]}
-  - {id: 8, name: fragmentation, label: Tissue fragmentation, family: sectioning, encoding: field, layer: section, hides: false, zoom: [0.25, 4.0], smallest: 5000,
+  - {id: 8, name: fragmentation, label: Tissue fragmentation, family: sectioning, encoding: field, layer: section, hides: false, zoom: [0.25, 4.0], smallest: 400,
      scale: "100-5000 um", definition: "Territory in which the section has separated into pieces.",
      confounders: [ice-crystal damage, discohesive tumour], labels: [synthetic]}
   - {id: 9, name: chatter, label: Chatter or knife marks, family: sectioning, encoding: field, layer: section, hides: false, zoom: [0.25, 4.0], smallest: 15000,

@@ -199,6 +199,9 @@ class FrozenQcNet(nn.Module):
     def startFrom(self, weights: Path) -> int:
         """Take over every tensor another model shares with this one.
 
+        Parts the other model lacks start without effect. So a model given further
+        inputs first answers exactly as the one it continues.
+
         Returns:
             The number of tensors taken over.
 
@@ -208,6 +211,12 @@ class FrozenQcNet(nn.Module):
         payload = torch.load(weights, map_location="cpu", weights_only=True)
         state = payload.get("model", payload)
         own = self.state_dict()
+        inputs = "zoom.mix.0.weight"
+        if inputs in state and inputs in own and state[inputs].shape[1] < own[inputs].shape[1]:
+            # The slide's colours come after the zoom; at first they count for nothing.
+            wider = torch.zeros_like(own[inputs])
+            wider[:, : state[inputs].shape[1]] = state[inputs]
+            state = {**state, inputs: wider}
         shared = {key: value for key, value in state.items() if key in own and own[key].shape == value.shape}
         needed = [key for key in own if key.startswith(("encoder.", "decoder."))]
         if any(key not in shared for key in needed):

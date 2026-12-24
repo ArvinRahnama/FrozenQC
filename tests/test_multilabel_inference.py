@@ -102,9 +102,7 @@ def segmenter(network: torch.nn.Module | None = None, **changes) -> SlideSegment
 
 
 @pytest.mark.parametrize("mpp", [0.5, 0.2525, 2.0])
-def test_masksLandRightAndStaySeparateAtEveryMagnification(mpp: float, monkeypatch: pytest.MonkeyPatch) -> None:
-    # The patches are squares of a fixed size in pixels, which no fold would be.
-    monkeypatch.setattr("frozenqc.multilabel.infer.removeImplausible", lambda bits, mpp: bits)
+def test_masksLandRightAndStaySeparateAtEveryMagnification(mpp: float) -> None:
     network = ColourNet()
     maps = segmenter(network).run(FakeSlide(mpp))
     assert maps.zooms == ((2.0, 8.0) if mpp == 2.0 else (0.5, 2.0, 8.0))
@@ -213,19 +211,15 @@ def test_nothingIsSaidAboutTissueUnderInk() -> None:
     assert bits.tolist() == [[ink, bit(FOLD) | bit(FOCUS), ink | spot | bit(FOCUS), bit(TEAR)]]
 
 
-def test_implausibleFindingsGoButVoidsStay() -> None:
+def test_findingsTooSmallToBeRealGoButVoidsStay() -> None:
     bits = np.zeros((400, 400), dtype=np.uint16)
     bits[2:6, 2:6] = bit(FOLD) | bit(VOID_CHANNEL)
     bits[100:112, 50:250] = bit(FOLD)
-    bits[200:240, 50:90] = bit(FOLD)
-    bits[200:240, 200:240] = bit(TEAR)
+    bits[200:240, 200:240] = bit(TEAR) | bit(FOCUS)
     cleaned = removeImplausible(bits, 2.0)
     assert cleaned[3, 3] == bit(VOID_CHANNEL)
+    # 80 um across is enough for a tear and too little to call a place blurred.
     assert cleaned[105, 100] == bit(FOLD) and cleaned[220, 220] == bit(TEAR)
-    # A small square is no fold; a large area of any shape may be a crumpled one.
-    assert cleaned[220, 70] == 0
-    bits[200:340, 50:190] = bit(FOLD)
-    assert removeImplausible(bits, 2.0)[270, 100] == bit(FOLD)
 
 
 def test_outputsAreOneMaskPerClassWithSlideCoordinates(tmp_path: Path) -> None:
@@ -328,7 +322,7 @@ def test_trainingViewsAndTheirContextShowTheSamePlace() -> None:
 
 
 def test_zoomSettingsAreChecked() -> None:
-    for wrong in ({"batchSize": 7}, {"missWeights": {"fold": 1.5}}, {"zooms": (1.0, 2.0)}, {"zooms": (0.5, 8.0, 2.0)}, {"zooms": (0.5, 16.0)}, {"zoomShares": (1.0,)}):
+    for wrong in ({"canvasesKept": 4}, {"aimedViews": 1.5}, {"missWeights": {"fold": 1.5}}, {"zooms": (1.0, 2.0)}, {"zooms": (0.5, 8.0, 2.0)}, {"zooms": (0.5, 16.0)}, {"zoomShares": (1.0,)}):
         with pytest.raises(ConfigurationError):
             MultiLabelConfig(**wrong)
 
@@ -368,3 +362,24 @@ def test_wideViewsOfACanvasShowItsSurroundingsAndTellTheCloserOnes() -> None:
     # The 4 um view covers the whole canvas and heard from the widest one where it is bright.
     heard = told[4.0][0]
     assert heard[0, 64, 10] > 0.5 and heard[0, 64, 120] < -0.5
+
+
+def test_aModelGivenMoreInputsFirstAnswersLikeTheOneItContinues(tmp_path: Path) -> None:
+    import torch
+
+    from frozenqc.multilabel.context import noContext
+    from frozenqc.multilabel.model import FrozenQcNet
+
+    torch.manual_seed(0)
+    before = FrozenQcNet("timm-efficientnet-b0", "unet", pretrained=False).eval()
+    torch.nn.init.normal_(before.zoom.mix[-1].weight, std=0.05)
+    torch.save({"model": before.state_dict()}, tmp_path / "before.pt")
+    after = FrozenQcNet(
+        "timm-efficientnet-b0", "unet", pretrained=False, slideReference=True, sharedContext=True
+    ).eval()
+    after.startFrom(tmp_path / "before.pt")
+    images, zooms = torch.rand(2, 3, 64, 64), torch.tensor([0.5, 4.0])
+    with torch.no_grad():
+        expected = before(images, zooms)
+        got = after(images, zooms, torch.rand(2, 5, 3), noContext(2, 64, "cpu") + 1.0)
+    assert torch.allclose(got, expected, atol=1e-4)

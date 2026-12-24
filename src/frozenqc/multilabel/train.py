@@ -37,6 +37,7 @@ from frozenqc.multilabel.dataset import (
     EpochSampler,
     LabelSources,
     ThreadedLoader,
+    ViewFeed,
     ZoomPlan,
 )
 from frozenqc.multilabel.doubt import MAP_MPP as DOUBT_MAP_MPP
@@ -85,8 +86,6 @@ TARGET_NAMES = (*CHANNEL_NAMES, "iceVoid")
 _FREQUENCY_EPOCH = 1_000_000
 _FREQUENCY_BATCHES = 40
 _WARMUP_SHARE = 0.05
-# Close views start at multiples of this, so that they line up with their context.
-_CUT_STEP = 4
 # The averaged network has to become useful before others are asked to agree with it.
 _STEADY_FROM = 0.1
 _STEADY_FULL = 0.35
@@ -598,9 +597,14 @@ def _fit(
     first, best, bestEpoch = progress
     side = settings.tileSize
     tiles = buildCanvases(config, split, "train", True)
-    perStep = settings.batchSize // settings.viewsPerCanvas
     sampler = EpochSampler(tiles.specs, settings.tilesPerEpoch // settings.viewsPerCanvas, settings.seed)
-    loader = ThreadedLoader(tiles, perStep, settings.loaderThreads, sampler)
+    canvases = ThreadedLoader(
+        tiles, 1, settings.loaderThreads, sampler, join=lambda items: items[0], ahead=settings.loaderThreads + 4
+    )
+    loader = ViewFeed(
+        canvases, sampler, settings.batchSize, settings.viewsPerCanvas, settings.canvasesKept,
+        settings.aimedViews, side, settings.seed,
+    )
     _logger.info(
         "%s: %d training positions from %d patients, %d validation canvases.",
         directory.name, len(tiles), len({s.patientId for s in tiles.specs}),
@@ -644,13 +648,7 @@ def _fit(
         draw = np.random.default_rng([settings.seed, epoch, 7])
         total = torch.zeros((), device=device)
         steady = torch.zeros((), device=device)
-        for batch in loader:
-            reach = (CANVAS_VIEWS - 1) * side // _CUT_STEP
-            corners = [
-                (canvas, *(int(edge) * _CUT_STEP for edge in draw.integers(0, reach + 1, 2)))
-                for canvas in range(len(batch.patients))
-                for _ in range(settings.viewsPerCanvas)
-            ]
+        for batch, corners in loader:
             views = cutViews(batch, corners, side, device)
             context = None
             if settings.sharedContext:
@@ -777,15 +775,15 @@ def loadModel(directory: Path, device: str) -> tuple[FrozenQcNet, dict[str, Any]
 
 
 def _measurePositiveWeights(
-    loader: Any, sampler: EpochSampler, device: str, cap: float
+    loader: ViewFeed, sampler: EpochSampler, device: str, cap: float
 ) -> torch.Tensor:
-    """Estimate class frequencies on tiles set aside for it."""
+    """Estimate class frequencies on views set aside for it."""
     sampler.epoch = _FREQUENCY_EPOCH
     present = known = torch.zeros(len(TARGET_NAMES), dtype=torch.int64, device=device)
-    for index, batch in enumerate(loader):
-        isPresent, isKnown = unpack(batch.targets.to(device))
-        present = present + (isPresent & isKnown).sum((0, 2, 3))
-        known = known + isKnown.sum((0, 2, 3))
+    for index, (batch, corners) in enumerate(loader):
+        views = cutViews(batch, corners, batch.around.shape[1], device)
+        present = present + (views.present & views.known).sum((0, 2, 3))
+        known = known + views.known.sum((0, 2, 3))
         if index + 1 >= _FREQUENCY_BATCHES:
             break
     return positiveWeightsFrom(present, known, cap)

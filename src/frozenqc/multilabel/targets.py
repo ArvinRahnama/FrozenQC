@@ -82,14 +82,6 @@ _INK_MICRONS = 16.0
 # levels on average over a small neighbourhood.
 _VISIBLE_CHANGE = 3.0
 _VISIBLE_MICRONS = 25.0
-_WIDE_MICRONS = 700.0
-# Dye covers most of whatever it is drawn on. In a wide view that hides everything
-# else, so there it is drawn less often.
-_WIDE_WEIGHTS = {"markingDye": 0.5}
-# A drawn artifact counts as visible where it changed the picture by this many grey
-# levels on average over a small neighbourhood.
-_VISIBLE_CHANGE = 3.0
-_VISIBLE_MICRONS = 25.0
 # Dye and stain shifts cover most of whatever they are drawn on. In a wide view that
 # hides everything else, so there they are drawn less often, and folds more.
 _WIDE_MICRONS = 700.0
