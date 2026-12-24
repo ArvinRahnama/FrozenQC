@@ -1,11 +1,15 @@
-"""Scores models on what was measured on whole slides of the validation patients.
+"""Scores models on folds and ink measured on whole slides.
 
 Folds and coloured ink can be measured on real slides by simple rules. Those rules also
-supply training labels; here they are applied to patients nobody trained on. The rule for
+supply training labels; here they are applied to patients no network trained on. The rule for
 folds finds straight, isolated ones, the rule for ink only vivid green and blue. Whatever
 they call doubtful is not counted. This ranks models trained on the same labels, and it
 shows mistakes that drawn artifacts cannot show, such as ink taken for a fold. It does
 not say how many of all folds a model finds.
+
+Cut-offs may have been set on the validation patients, so results to report come from
+``--arm testInternal``. Its slides are measured here when needed and are used for
+nothing else.
 
 The close view is skipped. One slide per patient is used, the one with the smallest
 file, which keeps the check short.
@@ -24,10 +28,11 @@ from frozenqc.cli import _segmenter
 from frozenqc.config.service import loadConfig
 from frozenqc.data.slides import indexSlides
 from frozenqc.data.splits import loadSplit
-from frozenqc.multilabel.foldmaps import FOLD
-from frozenqc.multilabel.inkmaps import INK
+from frozenqc.multilabel.foldmaps import FOLD, FoldParameters, measureSlideFolds
+from frozenqc.multilabel.inkmaps import INK, InkParameters, measureSlideInk
 from frozenqc.multilabel.taxonomy import CHANNEL_NAMES, bit
 from frozenqc.multilabel.train import buildFoldMaps, buildInkMaps
+from frozenqc.wsi.magnification import nativeMppOf
 from frozenqc.wsi.reader import OpenSlideReader
 
 FOLD_BIT, DYE_BIT = (bit(CHANNEL_NAMES.index(name)) for name in ("fold", "markingDye"))
@@ -62,14 +67,21 @@ def main() -> None:
     folds, ink = buildFoldMaps(config), buildInkMaps(config)
     patients = loadSplit().patients(args.arm)
     slides = [s for s in indexSlides(config.paths.slideRoots).slides if s.patientId in patients]
-    slides = [s for s in slides if folds.has(s.slideId) and ink.has(s.slideId)]
     size = {slide.slideId: slide.slidePath.stat().st_size for slide in slides}
     smallest = {slide.patientId: slide for slide in sorted(slides, key=lambda s: size[s.slideId], reverse=True)}
     slides = [smallest[patient] for patient in sorted(smallest)][: args.limit or None]
+    for slide in slides:
+        if not (folds.has(slide.slideId) and ink.has(slide.slideId)):
+            with OpenSlideReader().open(slide.slidePath) as handle:
+                native = nativeMppOf(handle.metadata)[0]
+                folds.write(slide.slideId, measureSlideFolds(handle, native, FoldParameters()))
+                ink.write(slide.slideId, measureSlideInk(handle, native, InkParameters()))
     args.output.mkdir(parents=True, exist_ok=True)
     tables = {}
     for directory in args.models:
-        path = args.output / f"{directory.name}_{args.arm}.json"
+        record = json.loads((directory / "model.json").read_text(encoding="utf-8"))
+        cut = record.get("foldCut", {}).get("after")
+        path = args.output / f"{directory.name}_{args.arm}{'' if cut is None else f'_cut{cut:.2f}'}.json"
         rows = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
         waiting = [slide for slide in slides if slide.slideId not in rows]
         segmenter = _segmenter(config, directory)[0] if waiting else None

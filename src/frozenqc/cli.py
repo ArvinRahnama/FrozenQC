@@ -63,6 +63,8 @@ def _parser() -> argparse.ArgumentParser:
     add("test-canvases", _testCanvases, "Build the balanced test canvases and count who shows what.")
     fit = add("train", _train, "Fit the multi-label model.")
     fit.add_argument("--resume", action="store_true")
+    cut = add("tune-cuts", _tuneCuts, "Set a trained model's cut-off for folds on real folds of the validation patients.")
+    cut.add_argument("--model", type=Path, required=True)
     test = add("evaluate", _evaluate, "Score a model on real tiles.")
     test.add_argument("--model", type=Path, required=True)
     test.add_argument("--human", metavar="ARM", help="score against human annotations of one split arm")
@@ -312,6 +314,15 @@ def _segmenter(config: AppConfig, directory: Path):
     device = "cuda" if torch.cuda.is_available() else "cpu"
     network, record = loadModel(directory, device)
     return SlideSegmenter(network, record, config.multilabel, config.tissue, device), record
+
+
+def _tuneCuts(config: AppConfig, args: argparse.Namespace) -> None:
+    import torch
+
+    from frozenqc.multilabel.realcuts import tuneFoldCut
+
+    found = tuneFoldCut(config, args.model, "cuda" if torch.cuda.is_available() else "cpu")
+    print(f"cut-off for folds: {found['before']:.2f} -> {found['after']:.2f}, set on {found['patients']} patients")
 
 
 def _evaluate(config: AppConfig, args: argparse.Namespace) -> None:

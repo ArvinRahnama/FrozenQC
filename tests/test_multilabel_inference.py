@@ -35,6 +35,7 @@ from frozenqc.multilabel.infer import (
     tileOrigins,
 )
 from frozenqc.multilabel.model import CONTEXT_CHANNELS, FrozenQcNet, buildFromSettings
+from frozenqc.multilabel.realcuts import shifted
 from frozenqc.multilabel.report import writeSlide
 from frozenqc.multilabel.shapes import removeImplausible
 from frozenqc.multilabel.taxonomy import CHANNEL_NAMES, TARGET_COUNT, VOID_CHANNEL, bit
@@ -383,3 +384,9 @@ def test_aModelGivenMoreInputsFirstAnswersLikeTheOneItContinues(tmp_path: Path) 
         expected = before(images, zooms)
         got = after(images, zooms, torch.rand(2, 5, 3), noContext(2, 64, "cpu") + 1.0)
     assert torch.allclose(got, expected, atol=1e-4)
+
+
+def test_aCutOffMovesAsFarInEveryCombinationOfZooms() -> None:
+    assert shifted(0.3, 0.3, 0.15) == pytest.approx(0.15)
+    assert shifted(0.5, 0.3, 0.3) == pytest.approx(0.5)
+    assert 0.0 < shifted(0.05, 0.3, 0.15) < 0.05

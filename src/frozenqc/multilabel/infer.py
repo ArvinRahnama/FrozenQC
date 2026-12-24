@@ -287,6 +287,10 @@ class SlideSegmenter:
         """Return the thresholds used when every zoom is available."""
         return self._fusions[zoomKey(self._zooms)].thresholds
 
+    def zoomsFrom(self, closest: float) -> tuple[float, ...]:
+        """Return the zooms that are no closer than this many um per pixel."""
+        return tuple(zoom for zoom in self._zooms if zoom >= closest)
+
     def usableZooms(self, nativeMpp: float) -> tuple[float, ...]:
         """Return the zooms a slide was scanned finely enough for.
 
