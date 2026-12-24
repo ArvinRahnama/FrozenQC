@@ -54,6 +54,8 @@ from frozenqc.multilabel.fusion import (
 )
 from frozenqc.multilabel.icemaps import MAP_MPP as ICE_MAP_MPP
 from frozenqc.multilabel.icemaps import iceMapKey
+from frozenqc.multilabel.inkmaps import MAP_MPP as INK_MAP_MPP
+from frozenqc.multilabel.inkmaps import InkParameters, inkMapKey
 from frozenqc.multilabel.labelmaps import LabelMapStore
 from frozenqc.multilabel.losses import MultiLabelLoss, consistencyLoss, positiveWeightsFrom, unpack
 from frozenqc.multilabel.metrics import (
@@ -91,7 +93,7 @@ _STEADY_FROM = 0.1
 _STEADY_FULL = 0.35
 # Raised whenever drawing or labelling changes, so that no result is compared with one
 # made from different pictures.
-_DRAWING_VERSION = 3
+_DRAWING_VERSION = 4
 # Enlarged views would need slides scanned at 40x, which most are not.
 _CLOSEST_VALIDATION = CANVAS_MPP
 
@@ -131,6 +133,12 @@ def buildFoldMaps(config: AppConfig) -> LabelMapStore:
     return LabelMapStore(config.paths.cacheDir / "multilabel" / "foldmaps" / key, FOLD_MAP_MPP)
 
 
+def buildInkMaps(config: AppConfig) -> LabelMapStore:
+    """Return the store of coloured ink measured on real slides."""
+    key = inkMapKey(InkParameters())
+    return LabelMapStore(config.paths.cacheDir / "multilabel" / "inkmaps" / key, INK_MAP_MPP)
+
+
 def buildDoubtMaps(config: AppConfig) -> LabelMapStore:
     """Return the store of an earlier model's claims about untouched slides."""
     return LabelMapStore(config.paths.cacheDir / "multilabel" / "doubtmaps", DOUBT_MAP_MPP)
@@ -153,7 +161,8 @@ def buildReferences(config: AppConfig, access: dict[str, SlideAccess]) -> Refere
 def labelSources(config: AppConfig, access: dict[str, SlideAccess]) -> LabelSources:
     """Return everything that was measured on the real slides."""
     return LabelSources(
-        buildIceMaps(config), buildFoldMaps(config), buildDoubtMaps(config), buildReferences(config, access)
+        buildIceMaps(config), buildFoldMaps(config), buildInkMaps(config), buildDoubtMaps(config),
+        buildReferences(config, access),
     )
 
 
@@ -398,6 +407,7 @@ def testCanvases(config: AppConfig, split: CohortSplit) -> WideCanvases:
             "screen": dataclasses.asdict(screenOf(config.artifactSeg)),
             "drawing": _DRAWING_VERSION,
             "folds": foldMapKey(FoldParameters()),
+            "ink": inkMapKey(InkParameters()),
         },
         settings.zooms,
         settings.tileSize,
@@ -478,6 +488,7 @@ def runIdentifier(config: AppConfig, split: CohortSplit) -> str:
             "split": split.fingerprint,
             "drawing": _DRAWING_VERSION,
             "folds": foldMapKey(FoldParameters()),
+            "ink": inkMapKey(InkParameters()),
             "taxonomyZooms": [item.zoom for item in CLASSES],
         }
     )

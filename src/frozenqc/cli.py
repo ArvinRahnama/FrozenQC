@@ -187,7 +187,8 @@ def _labelMaps(config: AppConfig, args: argparse.Namespace) -> None:
     from frozenqc.data.splits import loadSplit
     from frozenqc.multilabel.foldmaps import FoldParameters, measureSlideFolds
     from frozenqc.multilabel.icemaps import measureSlide
-    from frozenqc.multilabel.train import buildFoldMaps, buildIceMaps, wildSlides
+    from frozenqc.multilabel.inkmaps import InkParameters, measureSlideInk
+    from frozenqc.multilabel.train import buildFoldMaps, buildIceMaps, buildInkMaps, wildSlides
     from frozenqc.wsi.magnification import nativeMppOf
     from frozenqc.wsi.reader import OpenSlideReader
 
@@ -196,19 +197,20 @@ def _labelMaps(config: AppConfig, args: argparse.Namespace) -> None:
     mined = set(pool.slideIdsWithTiles())
     wild = wildSlides(config, split)
     screen = screenOf(config.artifactSeg)
-    ice, folds = buildIceMaps(config), buildFoldMaps(config)
+    ice, folds, ink = buildIceMaps(config), buildFoldMaps(config), buildInkMaps(config)
     jobs = []
     for arm in ("validation", "train"):
         members = split.patients(arm)
         for patient in indexSlides(config.paths.slideRoots).patients:
             if patient.patientId in members:
                 slides = [s for s in patient.slides if s.slideId in mined]
-                # Folds take a tenth of a second and ice half a minute.
+                # Folds and ink take a tenth of a second and ice half a minute.
                 jobs += [("folds", s) for s in slides if not folds.has(s.slideId)]
+                jobs += [("ink", s) for s in slides if not ink.has(s.slideId)]
                 jobs += [("ice", s) for s in slides[: args.per_patient] if not ice.has(s.slideId)]
     # Slides too damaged to draw into are never mined, but what they show is measured.
-    jobs += [(kind, slide) for slide in wild for kind, store in (("folds", folds), ("ice", ice)) if not store.has(slide.slideId)]
-    jobs.sort(key=lambda job: job[0] != "folds")
+    jobs += [(kind, slide) for slide in wild for kind, store in (("folds", folds), ("ink", ink), ("ice", ice)) if not store.has(slide.slideId)]
+    jobs.sort(key=lambda job: job[0] == "ice")
     print(f"{len(jobs)} maps to measure", flush=True)
     cv2.setNumThreads(1)
 
@@ -219,6 +221,8 @@ def _labelMaps(config: AppConfig, args: argparse.Namespace) -> None:
                 native = nativeMppOf(handle.metadata)[0]
                 if kind == "folds":
                     folds.write(slide.slideId, measureSlideFolds(handle, native, FoldParameters()))
+                elif kind == "ink":
+                    ink.write(slide.slideId, measureSlideInk(handle, native, InkParameters()))
                 else:
                     ice.write(slide.slideId, measureSlide(handle, native, screen, config.multilabel.voids))
         except (OSError, ResearchPlatformError) as error:

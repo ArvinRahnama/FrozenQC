@@ -32,6 +32,16 @@ frozenqc --set multilabel.initFrom=checkpoints/multilabel/<best model>/best.pt t
 
 ## Log
 
+### 24 December 2026
+
+* Eight changes to the training and a larger network (EfficientNetV2-S with an attention decoder). Trained from
+  scratch both networks were far worse, because the best model had started from the network of the prior project (P8).
+* The comparison was repeated from the same start with a control run (P9). The changes bring no gain that can be
+  shown, apart from compression, which is now drawn differently in training and test alike.
+* Rules on the size and shape of findings took away true ones and were mostly removed.
+* Wide slides overflowed a small graphics card. They are now combined in strips, with the same result in half the time.
+* The download survives a broken connection and damaged slides. Nothing depends on the project folder's name any more.
+
 ### 23 December 2026, night
 
 * Planned four stages of data, 966 slides, see `DATASET_PLAN.md`. All of them are queued; the download began at 23:30.

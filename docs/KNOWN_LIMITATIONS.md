@@ -20,7 +20,9 @@ Ordered by how much they restrict what may be claimed.
 7. **The 120 graded tiles are noisy.** They were read by automated graders and contain clear errors.
    They can expose a detector that finds nothing. They cannot rank two that work.
 8. **Validation scores are optimistic twice over.** They are measured on drawn artifacts, and
-   thresholds and temperatures are chosen on the same tiles.
+   thresholds and temperatures are chosen on the same tiles. They also favour whichever model was trained on the
+   same drawings as the test: compression went from 0.05 to 0.62 when both were drawn in a new way (pilot P9).
+   A class drawn differently in training has to be left out of a comparison between models.
 9. **Undrawn defects count as absent.** A real fold in a source tile that the screening missed is
    taught as "no fold". Only the ice labels, wide gaps and areas under ink are protected from this.
 10. **Pooled blood may be haemorrhage**, which is pathology and not a preparation fault. It is reported

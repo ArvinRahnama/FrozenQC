@@ -41,6 +41,7 @@ from frozenqc.multilabel.drawn import (
     VisibleStainDefectGenerator,
 )
 from frozenqc.multilabel.icemaps import AGREED, DISPUTED
+from frozenqc.multilabel.inkmaps import INK, measureInk
 from frozenqc.multilabel.morphology import closeDisc, openDisc
 from frozenqc.multilabel.taxonomy import (
     CHANNEL_NAMES,
@@ -60,6 +61,7 @@ ALL_BITS = (1 << TARGET_COUNT) - 1
 VOID_BIT = bit(VOID_CHANNEL)
 ICE_BIT = bit(ICE_CHANNEL)
 FOLD_BIT = bitsOf("fold")
+DYE_BIT = bitsOf("markingDye")
 # Everything that is a statement about the tissue, and so unreadable under an
 # opaque deposit and meaningless where the tissue is gone.
 SECTION_BITS = sum(bit(item.id) for item in CLASSES if item.layer == "section") | VOID_BIT
@@ -183,6 +185,8 @@ class MultiLabelCompositor:
             unknown |= doubt & np.uint16(UNMEASURED_BITS)
         if untouched:
             unknown |= np.uint16(UNMEASURED_BITS)
+        # Last, because coloured ink is certain where an earlier model's opinion is not.
+        self._markInk(measureInk(result, mpp) == INK, present, unknown)
         for name, mask in moved:
             self._mark(name, mask, present, unknown)
         for name in rest:
@@ -266,6 +270,15 @@ class MultiLabelCompositor:
             present[sure] |= FOLD_BIT
             unknown[sure] &= ~np.uint16(FOLD_BIT)
         return present, unknown
+
+    @staticmethod
+    def _markInk(ink: np.ndarray, present: np.ndarray, unknown: np.ndarray) -> None:
+        """Label real coloured ink. What it covers is unknown, but it is no fold itself."""
+        if not ink.any():
+            return
+        unknown[ink] |= SECTION_BITS
+        present[ink] = (present[ink] & ~np.uint16(FOLD_BIT)) | DYE_BIT
+        unknown[ink] &= ~np.uint16(DYE_BIT | FOLD_BIT)
 
     @staticmethod
     def _mark(

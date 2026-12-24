@@ -10,6 +10,7 @@ from frozenqc.artifactseg.cleanpool import CleanTileScreen
 from frozenqc.artifactseg.synthetic import DEFAULT_CLASS_WEIGHTS, CompositionPolicy
 from frozenqc.multilabel.drawn import OverlapFoldGenerator
 from frozenqc.multilabel.icemaps import AGREED, DISPUTED
+from frozenqc.multilabel.inkmaps import measureInk
 from frozenqc.multilabel.targets import (
     ICE_BIT,
     SECTION_BITS,
@@ -17,7 +18,7 @@ from frozenqc.multilabel.targets import (
     MultiLabelCompositor,
     suspectBits,
 )
-from frozenqc.multilabel.taxonomy import CHANNEL_NAMES, CLASSES, bitsOf, hiddenBits
+from frozenqc.multilabel.taxonomy import CHANNEL_NAMES, CLASSES, bit, bitsOf, hiddenBits
 from frozenqc.multilabel.voids import VoidParameters, measureVoids
 
 SIZE = 256
@@ -66,6 +67,30 @@ def test_aWideGapIsAGapNotAVoid(tissue: np.ndarray) -> None:
     cv2.circle(image, (128, 128), 90, (250, 250, 250), -1)
     found = measureVoids(image, 0.5, VoidParameters())
     assert found.gaps[128, 128] and not found.voids[128, 128]
+
+
+def test_realColouredInkIsInkAndNoFold(tissue: np.ndarray) -> None:
+    image = tissue.copy()
+    image[:, :90] = (20, 95, 100)
+    image[100:140, 150:240] = (90, 20, 110)
+    fold, dye = (CHANNEL_NAMES.index(name) for name in ("fold", "markingDye"))
+    assert (measureInk(image, 2.0)[:, 100:] != 1).all()
+    tile = compositor().compose(image, 2.0, np.random.default_rng(0), require=())
+    present, unknown = tile.targets[128, 30]
+    assert present & bit(dye) and not present & bit(fold)
+    assert not unknown & (bit(dye) | bit(fold))
+    # A dark purple strip may be a fold, so nothing is claimed there.
+    assert tile.targets[120, 200, 1] & bit(fold)
+    assert not (tile.targets[200, 200] & (bit(dye) | bit(fold))).any()
+
+
+def test_inkIsJudgedAlikeAtEveryZoom() -> None:
+    picture = np.full((64, 64, 3), (200, 130, 180), dtype=np.uint8)
+    picture[:, 20:40] = (30, 60, 190)
+    wide = measureInk(picture, 8.0)
+    close = measureInk(np.kron(picture, np.ones((16, 16, 1), dtype=np.uint8)), 0.5)
+    assert (wide == close[8::16, 8::16]).all()
+    assert (wide == 1).any() and (wide == 0).any()
 
 
 def test_theSameSeedRebuildsTheSameTile(tissue: np.ndarray) -> None:

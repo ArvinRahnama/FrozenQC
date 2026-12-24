@@ -25,6 +25,7 @@ from frozenqc.artifactseg.augment import TileAugmenter
 from frozenqc.artifactseg.dataset import TileSpec
 from frozenqc.multilabel.doubt import mistakenFolds
 from frozenqc.multilabel.foldmaps import FOLD, MAP_MPP
+from frozenqc.multilabel.inkmaps import INK
 from frozenqc.multilabel.labelmaps import LabelMapStore
 from frozenqc.multilabel.reference import ReferenceStore
 from frozenqc.multilabel.targets import MultiLabelCompositor
@@ -47,6 +48,8 @@ CUT_STEP = 4
 _FOLD_SHARE = 0.3
 _MISTAKE_SHARE = 0.12
 _FOLD_ZOOM = 0.9
+# The same for real ink, on the third of the slides that have some.
+_INK_SHARE = 0.25
 # Coarsest view the network is ever given, with a little room for jitter.
 _WIDEST_MPP = 8.8
 # On slides, 4 um views get their context from 8, 2 from 4, and 0.5 from 2.
@@ -108,6 +111,7 @@ class LabelSources:
 
     ice: LabelMapStore
     folds: LabelMapStore
+    ink: LabelMapStore
     doubts: LabelMapStore
     references: ReferenceStore
 
@@ -209,21 +213,29 @@ class CanvasDataset:
     ) -> tuple[float, float]:
         """Choose the centre of a canvas, in microns."""
         x, y = (edge * native + _MINED_MICRONS / 2 for edge in (spec.x, spec.y))
-        folds, doubts = self._labels.folds, self._labels.doubts
-        if training and mpp >= _FOLD_ZOOM and folds.has(spec.slideId):
-            chance = rng.random()
-            where = None
-            if chance < _FOLD_SHARE:
-                where = folds.load(spec.slideId) == FOLD
-            elif chance < _FOLD_SHARE + _MISTAKE_SHARE and doubts.has(spec.slideId):
-                where = mistakenFolds(doubts.load(spec.slideId), folds.load(spec.slideId))
-            if where is not None:
-                ys, xs = np.nonzero(where)
-                if xs.size:
-                    pick = int(rng.integers(xs.size))
-                    x, y = (xs[pick] + 0.5) * MAP_MPP, (ys[pick] + 0.5) * MAP_MPP
+        where = self._wanted(spec.slideId, mpp, rng) if training else None
+        if where is not None:
+            ys, xs = np.nonzero(where)
+            if xs.size:
+                pick = int(rng.integers(xs.size))
+                x, y = (xs[pick] + 0.5) * MAP_MPP, (ys[pick] + 0.5) * MAP_MPP
         reach = _POSITION_JITTER * self._sizePx * mpp
         return x + rng.uniform(-reach, reach), y + rng.uniform(-reach, reach)
+
+    def _wanted(self, slideId: str, mpp: float, rng: np.random.Generator) -> np.ndarray | None:
+        """Return where on a slide's label maps a canvas should go, or nothing in particular."""
+        folds, ink, doubts = self._labels.folds, self._labels.ink, self._labels.doubts
+        if ink.has(slideId) and rng.random() < _INK_SHARE:
+            where = ink.load(slideId) == INK
+            if where.any():
+                return where
+        if mpp >= _FOLD_ZOOM and folds.has(slideId):
+            chance = rng.random()
+            if chance < _FOLD_SHARE:
+                return folds.load(slideId) == FOLD
+            if chance < _FOLD_SHARE + _MISTAKE_SHARE and doubts.has(slideId):
+                return mistakenFolds(doubts.load(slideId), folds.load(slideId))
+        return None
 
     def _recolour(self, pictures: tuple[np.ndarray, ...], rng: np.random.Generator) -> list[np.ndarray]:
         """Change stain and tone of a canvas, its surroundings and its reference alike.
