@@ -161,6 +161,33 @@ def macro(metrics: Sequence[ChannelMetrics], field: str, channels: int | None = 
     return float(np.nanmean(values)) if values else float("nan")
 
 
+def patientCounts(accumulator: HistogramAccumulator, thresholds: np.ndarray) -> np.ndarray:
+    """Return hits, false marks and present pixels of each patient at given thresholds.
+
+    Returns:
+        A ``(patients, C, 3)`` array, patients in sorted order.
+    """
+    tables = np.stack([accumulator.counts[patient] for patient in sorted(accumulator.counts)])
+    cuts = np.round(np.asarray(thresholds) * BINS).astype(int)
+    hit, false = _cuts(tables)
+    channel = np.arange(tables.shape[1])
+    positives = tables[:, :, 1].sum(axis=-1).astype(np.float64)
+    return np.stack([hit[:, channel, cuts], false[:, channel, cuts], positives], axis=-1)
+
+
+def resampledDice(counts: np.ndarray, draws: int = 1000, seed: int = 0) -> np.ndarray:
+    """Return each class's Dice in ``draws`` samples of the patients.
+
+    The same seed and number of patients draw the same patients, so results of two
+    models can be subtracted sample by sample.
+    """
+    rng = np.random.default_rng(seed)
+    weights = rng.multinomial(len(counts), np.full(len(counts), 1 / len(counts)), size=draws)
+    tp, fp, support = np.moveaxis(np.tensordot(weights, counts, axes=1), -1, 0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(support > 0, 2 * tp / (tp + fp + support), np.nan)
+
+
 def patientInterval(
     accumulator: HistogramAccumulator,
     thresholds: np.ndarray,
@@ -172,19 +199,9 @@ def patientInterval(
     Returns:
         A ``(C, 2)`` array; NaN for classes that never occur.
     """
-    tables = np.stack(list(accumulator.counts.values()))
-    cuts = np.round(np.asarray(thresholds) * BINS).astype(int)
-    hit, false = _cuts(tables)
-    channel = np.arange(tables.shape[1])
-    hit, false = hit[:, channel, cuts], false[:, channel, cuts]
-    positives = tables[:, :, 1].sum(axis=-1).astype(np.float64)
-    rng = np.random.default_rng(seed)
-    weights = rng.multinomial(len(tables), np.full(len(tables), 1 / len(tables)), size=draws)
-    tp, fp, support = weights @ hit, weights @ false, weights @ positives
-    with np.errstate(invalid="ignore", divide="ignore"):
-        dice = np.where(support > 0, 2 * tp / (tp + fp + support), np.nan)
-    interval = np.full((tables.shape[1], 2), np.nan)
-    for index in channel:
+    dice = resampledDice(patientCounts(accumulator, thresholds), draws, seed)
+    interval = np.full((dice.shape[1], 2), np.nan)
+    for index in range(dice.shape[1]):
         values = dice[:, index][~np.isnan(dice[:, index])]
         if values.size:
             interval[index] = np.percentile(values, [2.5, 97.5])

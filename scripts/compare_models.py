@@ -20,7 +20,7 @@ import torch
 from frozenqc.config.service import loadConfig
 from frozenqc.data.splits import loadSplit
 from frozenqc.multilabel.fusion import SCORE_MPP, crossValidate, fitFusion
-from frozenqc.multilabel.metrics import patientInterval
+from frozenqc.multilabel.metrics import patientCounts, patientInterval, resampledDice
 from frozenqc.multilabel.shapes import removeImplausible
 from frozenqc.multilabel.taxonomy import CHANNEL_COUNT, TARGET_COUNT, bit
 from frozenqc.multilabel.train import (
@@ -58,9 +58,29 @@ def shapeEffect(evidence: list, zooms: tuple[float, ...]) -> dict[str, tuple[flo
     return {TARGET_NAMES[channel]: tuple(dice[:, channel].tolist()) for channel in range(CHANNEL_COUNT)}
 
 
+def printDifferences(results: dict[str, dict], names: list[str], leftOut: list[str]) -> None:
+    """Print how the first model differs from the others, on the same patients drawn again and again."""
+    kept = [c for c in range(CHANNEL_COUNT) if TARGET_NAMES[c] not in leftOut]
+    drawn = {name: resampledDice(np.array(results[name]["counts"]), 2000) for name in names if "counts" in results[name]}
+    if names[0] not in drawn:
+        return
+    without = f" without {', '.join(leftOut)}" if leftOut else ""
+    for name in list(drawn)[1:]:
+        change = drawn[names[0]] - drawn[name]
+        low, high = np.nanpercentile(np.nanmean(change[:, kept], axis=1), [2.5, 97.5])
+        value = np.mean([results[names[0]]["classes"][c]["dice"] - results[name]["classes"][c]["dice"] for c in kept])
+        print(f"{names[0][-10:]} minus {name[-10:]}: mean Dice{without} {value:+.3f} [{low:+.3f},{high:+.3f}]")
+        for c in range(CHANNEL_COUNT):
+            low, high = np.nanpercentile(change[:, c], [2.5, 97.5])
+            if low > 0 or high < 0:
+                print(f"    {TARGET_NAMES[c]} {np.nanmean(change[:, c]):+.3f} [{low:+.3f},{high:+.3f}]")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--models", type=Path, nargs="+", required=True)
+    parser.add_argument("--models", type=Path, nargs="+", required=True, help="The others are compared with the first.")
+    parser.add_argument("--leave-out", nargs="*", default=[], choices=TARGET_NAMES[:CHANNEL_COUNT],
+                        help="Classes not counted in the mean difference, such as one drawn differently in training.")
     parser.add_argument("--output", type=Path, default=Path("outputs/pilots/comparison.json"))
     args = parser.parse_args()
     config = loadConfig()
@@ -77,6 +97,7 @@ def main() -> None:
         record = metricRecord(accumulator, thresholds)
         record["shapes"] = shapeEffect(evidence, settings.zooms)
         record["interval"] = patientInterval(accumulator, thresholds).tolist()
+        record["counts"] = patientCounts(accumulator, thresholds).tolist()
         record["canvases"] = key
         results[directory.name] = record
         args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -96,6 +117,7 @@ def main() -> None:
         classes = [results[model]["classes"][channel] for model in shown]
         cells = " ".join(f"{c['dice']:8.3f} [{c['diceLow']:.2f},{c['diceHigh']:.2f}]" for c in classes)
         print(f"{name:14s}{classes[0]['patients']:8d} {cells}")
+    printDifferences(results, [directory.name for directory in args.models], args.leave_out)
 
 
 if __name__ == "__main__":

@@ -50,6 +50,8 @@ _MIN_TRACE = 6.0
 _JOIN_MICRONS = 40.0
 _CLOSE_MICRONS = 160.0
 _MIN_SECTION_MICRONS2 = 100_000.0
+# Rows of output that are combined at once.
+_STRIP_ROWS = 64
 SECTION_ONLY = sum(bit(item.id) for item in CLASSES if item.layer != "above") | bit(VOID_CHANNEL)
 # Opaque artifacts, and what cannot be judged beneath them.
 OPAQUE = sum(bit(item.id) for item in CLASSES if item.hides)
@@ -203,10 +205,13 @@ class RowBlender:
             self._emit(min(self._cell, self._grid.height - self._top))
 
     def _emit(self, rows: int) -> None:
-        seen = self._weight[:rows] > 0
         keep = min(rows, self._grid.height - self._top)
-        values = self._canvas[:, :keep] / self._weight[:keep].clamp_min(1e-6)
-        self._sink(self._top, values, seen[:keep])
+        # In thin strips: a whole row of tiles from a wide slide, times every class and
+        # zoom, does not fit on a small graphics card.
+        for start in range(0, keep, _STRIP_ROWS):
+            strip = slice(start, min(start + _STRIP_ROWS, keep))
+            weight = self._weight[strip]
+            self._sink(self._top + start, self._canvas[:, strip] / weight.clamp_min(1e-6), weight > 0)
         self._canvas = torch.cat([self._canvas[:, rows:], torch.zeros_like(self._canvas[:, :rows])], 1)
         self._weight = torch.cat([self._weight[rows:], torch.zeros_like(self._weight[:rows])], 0)
         self._top += rows

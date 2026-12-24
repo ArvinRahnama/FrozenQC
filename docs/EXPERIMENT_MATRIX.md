@@ -223,6 +223,42 @@ of the patients, applied to the other), mean Dice went from 0.749 to 0.745 for P
 class gained more than 0.01. The rule on the shape of folds was therefore removed, and folds and fragments are only
 dropped below 400 um2, as before.
 
+### P9. The eight changes again, from the same starting point
+
+P8 was not fair, so it was repeated. Both runs continue the model of P6 for 8 rounds of 4,800 views, with the same small
+network. One uses the training of P6 unchanged, the other the new one. The first shows what more training does by
+itself.
+
+| Class | P6 | P6, trained on as before (`1b802bffa0`) | P6, trained on with the changes (`4daed13932`) |
+| --- | ---: | ---: | ---: |
+| fold | 0.43 [0.27, 0.53] | 0.38 [0.23, 0.48] | 0.43 [0.27, 0.54] |
+| darkSpot | 0.95 [0.93, 0.96] | 0.96 [0.94, 0.96] | 0.95 [0.93, 0.97] |
+| foreignObject | 0.88 [0.78, 0.94] | 0.87 [0.78, 0.93] | 0.90 [0.82, 0.95] |
+| bubbleEdge | 0.90 [0.82, 0.96] | 0.88 [0.81, 0.95] | 0.96 [0.92, 0.98] |
+| outOfFocus | 0.79 [0.70, 0.84] | 0.77 [0.68, 0.83] | 0.80 [0.72, 0.85] |
+| iceCrystal | 0.89 [0.86, 0.91] | 0.89 [0.87, 0.92] | 0.90 [0.88, 0.92] |
+| tear | 0.91 [0.83, 0.96] | 0.91 [0.85, 0.95] | 0.90 [0.83, 0.95] |
+| markingDye | 0.91 [0.84, 0.95] | 0.92 [0.88, 0.95] | 0.93 [0.88, 0.95] |
+| fragmentation | 0.73 [0.67, 0.79] | 0.75 [0.69, 0.80] | 0.74 [0.67, 0.79] |
+| chatter | 0.86 [0.78, 0.91] | 0.83 [0.72, 0.90] | 0.83 [0.72, 0.89] |
+| compression | 0.05 [0.03, 0.07] | 0.03 [0.01, 0.06] | 0.62 [0.48, 0.70] |
+| bloodPooling | 0.92 [0.87, 0.96] | 0.93 [0.88, 0.96] | 0.91 [0.85, 0.96] |
+| stainDefect | 0.50 [0.35, 0.62] | 0.51 [0.36, 0.64] | 0.44 [0.28, 0.56] |
+| iceVoid | 0.76 [0.72, 0.79] | 0.77 [0.73, 0.80] | 0.76 [0.71, 0.79] |
+| **Mean of 13** | **0.748** | **0.742** | **0.793** |
+| **Mean without compression** | **0.806** | **0.801** | **0.807** |
+
+Dice with 95% intervals over patients, on the 96 canvases of P8. One seed each.
+
+**Result: no gain that this test can show, apart from compression, and that one is not a fair win.** More training by
+itself does nothing. With the changes the mean rises by 0.045, all of it from compression. But compression is also
+drawn differently since the changes: as tissue that is really squeezed, and no longer as any tissue that was moved.
+The test is drawn the new way, which the other two models never saw. The score says that the new drawing can be
+learned. It does not say that real compression is found better. Staining defects are drawn in the new way too, and
+there the new model did not score better.
+
+The control run was what showed this. Against P6 alone the change would have been reported as an improvement.
+
 **The lesson of P1 to P6:** artifacts measured on real tissue transfer to real slides (ice, folds). Drawn ones do
 so only sometimes (focus did, folds did not). Every class trained on drawings alone has to be checked on real
 examples before it is trusted.

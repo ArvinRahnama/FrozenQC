@@ -15,7 +15,9 @@ from frozenqc.multilabel.metrics import (
     channelMetrics,
     fitTemperatures,
     macro,
+    patientCounts,
     patientInterval,
+    resampledDice,
 )
 from frozenqc.multilabel.taxonomy import TARGET_COUNT
 
@@ -75,6 +77,16 @@ def test_intervalResamplesPatientsAndContainsTheEstimate() -> None:
     low, high = patientInterval(accumulator, thresholds)[0]
     assert low <= channelMetrics(accumulator, thresholds)[0].dice <= high
     assert np.isnan(patientInterval(accumulator, thresholds)[1]).all()
+
+
+def test_modelsAreComparedOnTheSamePatients() -> None:
+    accumulator, *_ = filled(patients=12)
+    counts = patientCounts(accumulator, bestThresholds(accumulator.total()))
+    assert np.nanmax(np.abs(resampledDice(counts) - resampledDice(counts))) == 0.0
+    worse = counts.copy()
+    worse[..., 0] *= 0.5
+    change = (resampledDice(counts) - resampledDice(worse))[:, 0]
+    assert np.percentile(change, 2.5) > 0
 
 
 def test_unknownPixelsDoNotReachTheLoss() -> None:
