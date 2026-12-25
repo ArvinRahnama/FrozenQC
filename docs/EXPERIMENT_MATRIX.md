@@ -347,7 +347,7 @@ By eye, on four test slides, two of them drawn at random: both find the same lar
 the reference misses. The large network no longer calls the vessel full of blood on TCGA-15-1447 a fold and covers the
 black ink dots more fully, but it calls some blood-rich tissue on that slide ink.
 
-The model of P10 stays the best model.
+**Decision:** the small network is used, with the model of P10 as the best one. The large network is not taken further.
 
 **Correction to P9.** With a cut-off that suits it the model with the changes finds real folds as well as P6 where there is no
 ink (0.57 each). Its low total comes from ink: 71% of what it calls a fold is ink.

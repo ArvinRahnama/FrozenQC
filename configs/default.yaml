@@ -101,7 +101,7 @@ artifactSeg:
 compute:
   qcReadWorkers: 8
 multilabel:
-  encoder: tu-tf_efficientnetv2_s.in21k_ft_in1k
+  encoder: timm-efficientnet-b0
   decoder: unet
   pretrained: true
   initFrom: ''
@@ -113,10 +113,10 @@ multilabel:
   decoderWidths:
   - 256
   - 128
-  - 96
   - 64
   - 32
-  attention: true
+  - 16
+  attention: false
   slideReference: true
   sharedContext: true
   tileSize: 512
@@ -154,7 +154,7 @@ multilabel:
   validationTiles: 800
   wildTilesPerSlide: 12
   epochs: 30
-  batchSize: 6
+  batchSize: 8
   viewsPerCanvas: 4
   canvasesKept: 64
   aimedViews: 0.33

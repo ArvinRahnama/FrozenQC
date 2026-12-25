@@ -470,7 +470,7 @@ class MultiLabelConfig:
         writeProbabilities: Also write one probability map per class.
     """
 
-    encoder: str = "tu-tf_efficientnetv2_s.in21k_ft_in1k"
+    encoder: str = "timm-efficientnet-b0"
     decoder: str = "unet"
     pretrained: bool = True
     initFrom: str = ""
@@ -479,8 +479,8 @@ class MultiLabelConfig:
     voidHead: bool = True
     zoomConditioning: bool = True
     dropout: float = 0.1
-    decoderWidths: tuple[int, ...] = (256, 128, 96, 64, 32)
-    attention: bool = True
+    decoderWidths: tuple[int, ...] = (256, 128, 64, 32, 16)
+    attention: bool = False
     slideReference: bool = True
     sharedContext: bool = True
     tileSize: int = 512
@@ -495,7 +495,7 @@ class MultiLabelConfig:
     validationTiles: int = 800
     wildTilesPerSlide: int = 12
     epochs: int = 30
-    batchSize: int = 6
+    batchSize: int = 8
     viewsPerCanvas: int = 4
     canvasesKept: int = 64
     aimedViews: float = 0.33

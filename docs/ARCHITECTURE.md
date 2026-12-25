@@ -15,7 +15,7 @@ effect on the result and can be switched off to measure what it is worth.
 
 ```
 picture + distance from the slide's middle shade
-   -> encoder, EfficientNetV2-S -> decoder, U-Net with attention -> 13 artifact maps + void map
+   -> encoder, EfficientNet-B0 -> decoder, U-Net -> 13 artifact maps + void map
           ^ zoom and shades scale and shift     ^
           ^ answers of the wider view
 
@@ -23,9 +23,8 @@ picture + distance from the slide's middle shade
       \__________\___________\____________\-> weights per class -> one probability per class
 ```
 
-22 million parameters, 3.5 times the earlier EfficientNet-B0 model. It was chosen over ConvNeXt-T and
-MiT-B2 because it keeps features at half resolution, which voids of ten pixels need, and was the fastest of the
-three on the 8 GB laptop card.
+6.3 million parameters. A network 3.5 times as large (EfficientNetV2-S, U-Net with attention) was trained as well and
+was not better overall, so it is not used (P8 and P11 in `EXPERIMENT_MATRIX.md`).
 
 Every view returns 14 independent maps: 13 artifact classes and the individual ice voids. Any combination can be
 present at a pixel.
