@@ -81,7 +81,7 @@ This is stage 1 of the [dataset plan](DATASET_PLAN.md), which goes on to every T
 
 ```bash
 frozenqc gdc-select --projects TCGA-BRCA TCGA-KIRC ... --patients 15 --max-gb 60
-frozenqc gdc-download --root dataset --window 00:00-05:00
+frozenqc gdc-download --root dataset --window 23:30-04:30
 ```
 
 Complete slides are fetched with gdc-client, the tool the NIH provides. With `--window` the download keeps to those

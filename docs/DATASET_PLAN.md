@@ -62,7 +62,7 @@ Slides are fetched complete with [gdc-client](https://gdc.cancer.gov/access-data
 (version 2.3, checksum compared with the one on its page), placed in `tools/gdc-client/`.
 
 ```
-frozenqc gdc-download --root dataset --window 00:00-05:00 \
+frozenqc gdc-download --root dataset --window 23:30-04:30 \
     --manifest outputs/gdc/slides.csv outputs/gdc/stage2/slides.csv outputs/gdc/stage3/slides.csv outputs/gdc/stage4/slides.csv
 ```
 

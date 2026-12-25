@@ -11,7 +11,7 @@ Newest first. Update this file at the end of every working session.
 | Works | Any zoom from 0.25 to 8 um/px, one mask per artifact, annotation page, scoring against human labels |
 | Usable today | Ice, fold and ink masks as a first draft for a person to correct |
 | Not verified | Classes learned from drawings only; see `KNOWN_LIMITATIONS.md` |
-| Running | Nightly download of 966 slides, 00:00 to 05:00, Windows task "FrozenQC NIH download" |
+| Running | Nightly download of 966 slides, 23:30 to 04:30, Windows task "FrozenQC NIH download" |
 | Blocks any accuracy claim | **No human annotations** |
 
 ## When the download is complete

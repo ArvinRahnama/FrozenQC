@@ -6,7 +6,7 @@ project and looks there for it, so the project folder may be renamed at any time
 moving the project to another place, run this script once more.
 #>
 param(
-    [string]$Window = '00:00-05:00',
+    [string]$Window = '23:30-04:30',
     [datetime]$Until = '2027-01-31',
     [string[]]$Manifest = @(
         'outputs/gdc/slides.csv', 'outputs/gdc/stage2/slides.csv',
