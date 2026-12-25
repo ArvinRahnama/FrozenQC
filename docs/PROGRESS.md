@@ -10,6 +10,7 @@ Newest first. Update this file at the end of every working session.
 | Best model | `checkpoints/multilabel/unet-efficientnet-b0_3a577d73c1` (P10), on this machine only |
 | Works | Any zoom from 0.25 to 8 um/px, one mask per artifact, annotation page, scoring against human labels |
 | Usable today | Ice, fold and ink masks as a first draft for a person to correct |
+| Next to try | Both networks together, each class weighted on validation patients; more rounds for the large one |
 | Not verified | Classes learned from drawings only; see `KNOWN_LIMITATIONS.md` |
 | Running | Nightly download of 966 slides, 23:30 to 04:30, Windows task "FrozenQC NIH download" |
 | Blocks any accuracy claim | **No human annotations** |
@@ -37,8 +38,9 @@ frozenqc tune-cuts --model checkpoints/multilabel/<new model>
 
 * Scored on real slides, both models called green and blue ink a fold, and the cut-off for folds was wrong. Real ink is
   now measured and taught, and the cut-off is set on real folds (P10). This gives a new best model.
-* The large network learns from the answers of the best small one as well as from the labels, to make up for the head
-  start the small one had.
+* The large network learned from the answers of the best small one as well as from the labels, to make up for the head
+  start the small one had (P11). It is now slightly ahead on real folds and far behind on five drawn classes, so the
+  small one stays the best model.
 * The rule for folds took some vessels full of blood for folds (about 14 of 817 marks on 160 slides). Dark areas much
   redder than their surroundings now count as "no fold": on 150 slides 7 marked folds and 500 doubtful spots changed, by
   eye nearly all of them blood. No model has been trained with this yet. It takes effect with the next `label-maps`.

@@ -303,6 +303,55 @@ the test that had missed both faults.
 The model was chosen on these 44 patients, so they can no longer give an unbiased score. `testExternal` and `lockedTest`
 have not been used.
 
+### P11. The large network, taught by the small one
+
+The large network of P8 (EfficientNetV2-S with attention, 22.4 million weights against 6.3) was trained on for 30 rounds
+of 4,800 views, 4.5 hours, with the model of P10 as a teacher (`60aba555a1`). The cut-off for folds was set on the same
+41 validation patients for every model, so P9 is scored again here with a cut-off that suits it.
+
+Whole real slides, 44 patients of `testInternal`, Dice:
+
+| | P10, small | P11, large | P11 minus P10 | P6 | P9, control (`1b802bffa0`) | P9, changes (`4daed13932`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Folds | 0.56 [0.48, 0.63] | 0.59 [0.51, 0.66] | +0.024 [+0.002, +0.051] | 0.42 | 0.38 | 0.18 |
+| Folds, 27 patients without ink | 0.60 [0.46, 0.69] | 0.62 [0.50, 0.70] | +0.019 [-0.009, +0.059] | 0.57 | 0.58 | 0.57 |
+| Ink | 0.98 [0.97, 0.99] | 0.98 [0.95, 0.98] | -0.008 [-0.023, -0.002] | 0.85 | 0.68 | 0.64 |
+
+Average precision for real folds on the 41 validation patients: 0.70 for P11, 0.63 for P10, 0.65 and 0.61 for P9, 0.60 for P6.
+
+Drawn test, 96 canvases, Dice. For the classes not listed no difference can be shown:
+
+| | P10, small | P11, large | P10 minus P11 |
+| --- | ---: | ---: | ---: |
+| darkSpot | 0.95 | 0.71 | +0.25 [+0.14, +0.43] |
+| foreignObject | 0.90 | 0.48 | +0.42 [+0.25, +0.59] |
+| bubbleEdge | 0.94 | 0.72 | +0.22 [+0.14, +0.32] |
+| outOfFocus | 0.82 | 0.68 | +0.15 [+0.08, +0.22] |
+| stainDefect | 0.44 | 0.21 | +0.22 [+0.09, +0.33] |
+| markingDye | 0.92 | 0.89 | +0.03 [+0.01, +0.06] |
+| **Mean of 13** | **0.784** | **0.681** | |
+| **Mean without compression** | **0.798** | **0.684** | +0.115 [+0.094, +0.134] |
+
+95% intervals over patients. One seed each.
+
+**Result: the large network is not the better model overall.** It has caught up on what is measured on real tissue (ice, voids,
+folds, ink) and is far behind on five drawn classes. For folds it is slightly ahead. That lead is small and one of several
+comparisons, and it cannot be shown where there is no ink, but the validation patients point the same way.
+
+The teacher did help it along: validation average precision rose from 0.56 to 0.72, where 16 rounds without a teacher had ended
+at 0.51 (on slightly different canvases). It has still seen far fewer views than the small one, about 220,000 against
+640,000. In the last five rounds it hardly improved, but by then the learning rate had almost run out, so this does not show
+that it has reached its limit.
+
+By eye, on four test slides, two of them drawn at random: both find the same large folds, several of which the rule behind
+the reference misses. The large network no longer calls the vessel full of blood on TCGA-15-1447 a fold and covers the
+black ink dots more fully, but it calls some blood-rich tissue on that slide ink.
+
+The model of P10 stays the best model.
+
+**Correction to P9.** With a cut-off that suits it the model with the changes finds real folds as well as P6 where there is no
+ink (0.57 each). Its low total comes from ink: 71% of what it calls a fold is ink.
+
 **The lesson of P1 to P6:** artifacts measured on real tissue transfer to real slides (ice, folds). Drawn ones do
 so only sometimes (focus did, folds did not). Every class trained on drawings alone has to be checked on real
 examples before it is trusted.
