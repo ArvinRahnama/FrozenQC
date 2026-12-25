@@ -28,7 +28,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass
 from datetime import datetime, time
 from pathlib import Path
-from time import sleep
+from time import monotonic, sleep
 
 from frozenqc.core.constants import TEXT_ENCODING
 from frozenqc.core.exceptions import DatasetError
@@ -272,12 +272,15 @@ def collect(slide: RemoteSlide, incoming: Path, root: Path) -> bool:
 
 
 def runClient(
-    slides: list[RemoteSlide], incoming: Path, tool: Path, connections: int, allowed: Callable[[], bool]
+    slides: list[RemoteSlide], incoming: Path, tool: Path, connections: int, allowed: Callable[[], bool],
+    patience: float = 900.0,
 ) -> None:
     """Let gdc-client fetch some slides in full; stop it when time is up.
 
     What it has fetched of an unfinished slide stays and is continued next time. A slide
-    that arrived damaged is dropped, because continuing it would never repair it.
+    that arrived damaged is dropped, because continuing it would never repair it. After
+    ``patience`` seconds without a single byte written the tool is stopped as well: it can
+    wait for a dead connection for hours, and a fresh start gets a new one.
     """
     incoming.mkdir(parents=True, exist_ok=True)
     # The tool swaps its records of progress through the temporary folder. On Windows that
@@ -300,9 +303,16 @@ def runClient(
         creationflags=subprocess.CREATE_NO_WINDOW if windows else 0,
         env={**os.environ, **dict.fromkeys(("TEMP", "TMP", "TMPDIR"), str(scratch.resolve()))},
     )
+    newest, since = _lastWrite(slides, incoming), monotonic()
     try:
         while process.poll() is None:
             if not allowed():
+                return
+            latest = _lastWrite(slides, incoming)
+            if latest != newest:
+                newest, since = latest, monotonic()
+            elif monotonic() - since > patience:
+                _logger.warning("Nothing arrived for %.0f minutes; the connection is made afresh.", patience / 60)
                 return
             sleep(1)
     finally:
@@ -317,6 +327,19 @@ def runClient(
                 process.terminate()
             process.wait(30)
         _dropDamaged(slides, incoming, log, alreadySaid)
+
+
+def _lastWrite(slides: list[RemoteSlide], incoming: Path) -> int:
+    """Return when any file of these slides was last written, 0 if there is none."""
+    latest = 0
+    for slide in slides:
+        for path in (incoming / slide.fileId).rglob("*"):
+            try:
+                latest = max(latest, path.stat().st_mtime_ns)
+            except OSError:
+                # The tool replaces its records of progress while this looks at them.
+                continue
+    return latest
 
 
 def _dropDamaged(slides: list[RemoteSlide], incoming: Path, log: Path, start: int) -> None:

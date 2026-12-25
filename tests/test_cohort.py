@@ -221,6 +221,9 @@ def test_downloadsKeepToTheirHours(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert folders == [(incoming / "tmp").resolve()]
     assert (incoming / "1" / "a.svs.partial").is_file() and not (incoming / broken).exists()
     assert (tmp_path / "incoming" / "manifest.txt").read_text().splitlines()[1] == "1\ta.svs\t0\t1000000\treleased"
+    # A connection that has died is given up although there is time left.
+    gdc.runClient([slide], incoming, tool, 2, lambda: True, patience=0.5)
+    assert started[1].poll() is not None and (incoming / "1" / "a.svs.partial").is_file()
 
 
 def test_newOrgansJoinWithoutMovingAnyone(tmp_path: Path) -> None:
