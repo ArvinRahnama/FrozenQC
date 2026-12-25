@@ -36,6 +36,7 @@ For each class a pixel is present, absent or unknown. Unknown pixels enter neith
 | Outside a hand-drawn region | Everything |
 | The zoom cannot show the class | That class |
 | Much darker than the rest of the view | Fold, dark spot, debris, blood, staining, dye |
+| Dark on the overview, but no long strip, unless it is as red as blood | Fold |
 | Under measured coloured ink | Everything that describes the tissue, except folds, which count as absent |
 | Ink-coloured, but not certain: almost black, pale or very narrow | Ink, dark spot, debris and everything that describes the tissue |
 

@@ -39,6 +39,9 @@ frozenqc tune-cuts --model checkpoints/multilabel/<new model>
   now measured and taught, and the cut-off is set on real folds (P10). This gives a new best model.
 * The large network learns from the answers of the best small one as well as from the labels, to make up for the head
   start the small one had.
+* The rule for folds took some vessels full of blood for folds (about 14 of 817 marks on 160 slides). Dark areas much
+  redder than their surroundings now count as "no fold": on 150 slides 7 marked folds and 500 doubtful spots changed, by
+  eye nearly all of them blood. No model has been trained with this yet. It takes effect with the next `label-maps`.
 * The download tool is started afresh when nothing has arrived for a quarter of an hour.
 
 ### 24 December 2026

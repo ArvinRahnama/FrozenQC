@@ -212,6 +212,18 @@ def test_aLongDarkStripIsAFoldAndARoundPatchIsDoubtful() -> None:
     assert not (found[36:52] == FOLD).any()
 
 
+def test_aLongVesselFullOfBloodIsNoFold() -> None:
+    from frozenqc.multilabel.foldmaps import FOLD, FoldParameters, measureFolds
+
+    image = sectionWithStrip(gap=True)
+    before = measureFolds(image, 8.0, FoldParameters())
+    # The same strip, equally dense, once with the tint of blood.
+    strip = before == FOLD
+    image[strip] = (200, 25, 30)
+    after = measureFolds(image, 8.0, FoldParameters())
+    assert strip.any() and not after[strip].any()
+
+
 def test_measuredFoldsBecomeLabelsWithAnUnknownEdge(tissue: np.ndarray) -> None:
     maker = MultiLabelCompositor(CompositionPolicy({"fold": 1.0}, 1, 1, 1.0), CleanTileScreen(), VoidParameters())
     folds = np.zeros((SIZE, SIZE), dtype=np.float32)
