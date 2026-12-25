@@ -7,9 +7,9 @@ Newest first. Update this file at the end of every working session.
 | | |
 | --- | --- |
 | Branch | `master` |
-| Best model | `checkpoints/multilabel/unet-timm-efficientnet-b0-voidZoom_1bf7dc6a1d`, on this machine only |
+| Best model | `checkpoints/multilabel/unet-efficientnet-b0_3a577d73c1` (P10), on this machine only |
 | Works | Any zoom from 0.25 to 8 um/px, one mask per artifact, annotation page, scoring against human labels |
-| Usable today | Ice and fold masks as a first draft for a person to correct |
+| Usable today | Ice, fold and ink masks as a first draft for a person to correct |
 | Not verified | Classes learned from drawings only; see `KNOWN_LIMITATIONS.md` |
 | Running | Nightly download of 966 slides, 00:00 to 05:00, Windows task "FrozenQC NIH download" |
 | Blocks any accuracy claim | **No human annotations** |
@@ -23,6 +23,7 @@ frozenqc split-extend --hold-out TCGA-STAD TCGA-THCA TCGA-OV TCGA-UCEC TCGA-HNSC
 frozenqc mine
 frozenqc label-maps
 frozenqc --set multilabel.initFrom=checkpoints/multilabel/<best model>/best.pt train
+frozenqc tune-cuts --model checkpoints/multilabel/<new model>
 ```
 
 ## Decisions needed
@@ -31,6 +32,14 @@ frozenqc --set multilabel.initFrom=checkpoints/multilabel/<best model>/best.pt t
 2. May drawn artifacts train the model in this paper, given the later paper on synthetic generation?
 
 ## Log
+
+### 25 December 2026
+
+* Scored on real slides, both models called green and blue ink a fold, and the cut-off for folds was wrong. Real ink is
+  now measured and taught, and the cut-off is set on real folds (P10). This gives a new best model.
+* The large network learns from the answers of the best small one as well as from the labels, to make up for the head
+  start the small one had.
+* The download tool is started afresh when nothing has arrived for a quarter of an hour.
 
 ### 24 December 2026
 

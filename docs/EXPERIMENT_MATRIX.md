@@ -259,6 +259,50 @@ there the new model did not score better.
 
 The control run was what showed this. Against P6 alone the change would have been reported as an improvement.
 
+### P10. Real ink, and a cut-off set on real folds
+
+Scoring P6 and P9 on folds measured on real slides, and not on drawings, showed two faults that the drawn test had hidden.
+
+1. **Ink was called a fold.** Real green and blue marking ink is a dark band along the section. On the test patients 43%
+   of what P6 calls a fold is ink. The changes of P9 made this worse. Nothing had ever told the network what real ink is.
+2. **The cut-off for folds was wrong.** On 18 validation slides, ink left out, the models of P6 and P9 ranked real folds
+   about equally well (average precision 0.60 and 0.59). But with the cut-offs learned on drawn folds P9 found 41% of
+   them and P6 74%.
+
+So coloured ink is now measured on real slides by its hue (118 slides of 78 training patients have some) and taught as
+ink. The model of P9 was trained on with it for 8 rounds of 4,800 views (`3a577d73c1`). For both models the cut-off for
+folds was then set on 41 validation patients: 0.37 to 0.57 for P6, 0.17 to 0.10 for the new one.
+
+Whole real slides, one per patient, 44 patients of `testInternal`, whom neither the training nor the cut-offs had seen:
+
+| | Patients | P6 | P10 (`3a577d73c1`) | Difference in Dice |
+| --- | ---: | ---: | ---: | ---: |
+| Folds, Dice | 44 | 0.42 [0.30, 0.54] | 0.56 [0.48, 0.63] | +0.14 [+0.05, +0.23] |
+| Folds, recall / precision | 44 | 0.53 / 0.35 | 0.58 / 0.55 | |
+| Folds, patients without ink, Dice | 27 | 0.57 [0.44, 0.66] | 0.60 [0.46, 0.69] | +0.03 [-0.01, +0.06] |
+| Ink, Dice | 44 | 0.85 [0.81, 0.87] | 0.98 [0.97, 0.99] | +0.13 [+0.11, +0.17] |
+| Share of the folds found that is ink | 44 | 43% | 0% | |
+
+95% intervals over patients. One seed.
+
+**Result: real ink is no longer mistaken for a fold, and that explains the gain.** Where there is no ink, no difference
+between the two models can be shown.
+
+What these numbers do not say:
+
+* The reference is a measurement and not a person. For ink it is the same rule the network was taught with, so 0.98 means
+  that the rule was learned and carries over to other patients. It says nothing on ink of other colours.
+* The rule for folds misses real folds, which by eye the networks do find. Precision is therefore a lower bound.
+* Four test slides drawn at random were looked at by eye. One has black ink dots: the new model marks nearly all of
+  them, P6 missed most. On the same slide the new model calls part of a vessel full of blood a fold.
+
+On drawings (96 canvases, drawn again because the labels changed) the mean Dice is 0.739 for P6 and 0.784 for P10.
+Without compression it is 0.796 and 0.798, which is no difference that can be shown (+0.002 [-0.015, +0.019]). This is
+the test that had missed both faults.
+
+The model was chosen on these 44 patients, so they can no longer give an unbiased score. `testExternal` and `lockedTest`
+have not been used.
+
 **The lesson of P1 to P6:** artifacts measured on real tissue transfer to real slides (ice, folds). Drawn ones do
 so only sometimes (focus did, folds did not). Every class trained on drawings alone has to be checked on real
 examples before it is trusted.

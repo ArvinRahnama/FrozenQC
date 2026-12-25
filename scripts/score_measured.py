@@ -100,12 +100,16 @@ def main() -> None:
             }
             path.write_text(json.dumps(rows, indent=1), encoding="utf-8")
         tables[directory.name] = [rows[slide.slideId] for slide in slides]
-    names = [slide.patientId for slide in slides]
-    draws = np.random.default_rng(0).multinomial(len(names), np.full(len(names), 1 / len(names)), size=2000)
     first = next(iter(tables))
-    for kind in ("fold", "ink"):
-        counts = {name: np.array([row[kind] for row in table]) for name, table in tables.items()}
-        print(f"{kind}: {len(slides)} patients, {int((counts[first][:, 2] > 0).sum())} of them with any")
+    clear = np.array([row["ink"][2] == 0 for row in tables[first]])
+    groups = (("fold", "", clear | True), ("fold", " where there is no ink", clear), ("ink", "", clear | True))
+    for kind, where, chosen in groups:
+        counts = {name: np.array([row[kind] for row in table])[chosen] for name, table in tables.items()}
+        number = int(chosen.sum())
+        if not number:
+            continue
+        draws = np.random.default_rng(0).multinomial(number, np.full(number, 1 / number), size=2000)
+        print(f"{kind}{where}: {number} patients, {int((counts[first][:, 2] > 0).sum())} of them with any")
         drawn = {name: scores(draws @ table) for name, table in counts.items()}
         for name, table in counts.items():
             cells = []

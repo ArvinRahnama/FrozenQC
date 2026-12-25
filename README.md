@@ -52,8 +52,9 @@ Results are in `outputs/predictions/<run>/<slide>/`:
 ```bash
 frozenqc import-prior       # optional: reuse results of the earlier project
 frozenqc mine               # find tissue that artifacts can be drawn into
-frozenqc label-maps         # measure ice damage, as labels for wide views
+frozenqc label-maps         # measure ice, folds and coloured ink on real tissue
 frozenqc train              # --resume continues an interrupted run
+frozenqc tune-cuts --model checkpoints/multilabel/<run>   # set the cut-off for folds on real folds
 frozenqc evaluate --model checkpoints/multilabel/<run>
 ```
 

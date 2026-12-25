@@ -18,8 +18,8 @@ project on 23 December 2026 and compared byte for byte. Other folders can be add
 | `rule` | Output of an image rule | yes | no |
 | `model` | Another model's prediction | only to withdraw a claim | no |
 
-The multi-label model is trained on `synthetic` labels and, for ice and folds, also on `rule` labels measured on
-real tissue. The 57 inherited
+The multi-label model is trained on `synthetic` labels and, for ice, folds and coloured ink, also on `rule` labels
+measured on real tissue. The 57 inherited
 `assisted` regions are kept but not used by it.
 
 ## Three-valued labels
@@ -36,7 +36,10 @@ For each class a pixel is present, absent or unknown. Unknown pixels enter neith
 | Outside a hand-drawn region | Everything |
 | The zoom cannot show the class | That class |
 | Much darker than the rest of the view | Fold, dark spot, debris, blood, staining, dye |
-| Ink-coloured | Everything that describes the tissue |
+| Under measured coloured ink | Everything that describes the tissue, except folds, which count as absent |
+| Ink-coloured, but not certain: almost black, pale or very narrow | Ink, dark spot, debris and everything that describes the tissue |
+
+When folds and ink are scored on real slides, a rim of 32 um around measured ink is left out as well.
 
 ## What counts as ice (draft, to be agreed with the pathologist)
 
@@ -92,8 +95,9 @@ Once the slides are there:
 # writes configs/splits/cohort_v2.json
 frozenqc split-extend --hold-out TCGA-STAD TCGA-THCA TCGA-OV TCGA-UCEC TCGA-HNSC TCGA-SARC HCMI-CMDC
 frozenqc mine          # finds tissue to draw artifacts into
-frozenqc label-maps    # ice labels for wide views
+frozenqc label-maps    # ice, folds and coloured ink, measured on real tissue
 frozenqc train
+frozenqc tune-cuts --model checkpoints/multilabel/<run>
 ```
 
 Stomach, thyroid and ovary were chosen for the held-out organs before any of their slides was looked at.

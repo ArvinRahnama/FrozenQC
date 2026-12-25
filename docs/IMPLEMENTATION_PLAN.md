@@ -21,6 +21,8 @@
 | `configs/taxonomy.yaml` | The 13 classes: definition, family, encoding, confounders |
 | `configs/splits/cohort_v1.json` | Patient split with fingerprint |
 | `src/frozenqc/multilabel/voids.py` | Measuring ice voids |
+| `src/frozenqc/multilabel/foldmaps.py`, `inkmaps.py` | Measuring folds and coloured ink on real slides |
+| `src/frozenqc/multilabel/realcuts.py` | Setting the cut-off for folds on real ones |
 | `src/frozenqc/multilabel/targets.py` | Labels: present, absent or unknown per class |
 | `src/frozenqc/multilabel/model.py`, `losses.py`, `train.py` | The model and its training |
 | `src/frozenqc/multilabel/metrics.py` | Dice, average precision, calibration, patient intervals |

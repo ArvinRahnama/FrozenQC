@@ -105,6 +105,8 @@ multilabel:
   decoder: unet
   pretrained: true
   initFrom: ''
+  teacher: ''
+  teacherWeight: 1.0
   voidHead: true
   zoomConditioning: true
   dropout: 0.1

@@ -4,11 +4,12 @@ Ordered by how much they restrict what may be claimed.
 
 1. **There is no human ground truth.** No person has drawn a mask on these slides. Until that changes,
    no accuracy on real artifacts can be reported for this model, the baseline or any rule.
-2. **Most classes are unverified on real artifacts.** Ice and folds are learned from real tissue and follow what
-   can be seen, judged by eye on about a dozen slides. Focus was confirmed on one. The other ten classes were
-   learned from drawings, and folds learned that way failed completely (pilots P3 and P5). Staining defects and
+2. **Most classes are unverified on real artifacts.** Ice, folds and coloured ink are learned from real tissue and
+   follow what can be seen, judged by eye on about a dozen slides. Focus was confirmed on one. The other nine classes
+   were learned from drawings, and folds learned that way failed completely (pilots P3 and P5). Only vividly green and
+   blue ink is measured. Other colours, and black, are known from drawings alone. Staining defects and
    compression are weak even on drawings.
-3. **Training relies on drawn artifacts.** For 11 of the 13 classes, drawn artifacts are the only
+3. **Training relies on drawn artifacts.** For 10 of the 13 classes, drawn artifacts are the only
    positive examples. The project brief reserves physics-informed synthetic generation for a later
    paper, so the two papers currently depend on the same generators. Decide this before writing.
 4. **One organ.** All 1,097 slides are glioblastoma. "Multi-organ" describes the goal, not the data.
@@ -22,7 +23,8 @@ Ordered by how much they restrict what may be claimed.
 8. **Validation scores are optimistic twice over.** They are measured on drawn artifacts, and
    thresholds and temperatures are chosen on the same tiles. They also favour whichever model was trained on the
    same drawings as the test: compression went from 0.05 to 0.62 when both were drawn in a new way (pilot P9).
-   A class drawn differently in training has to be left out of a comparison between models.
+   A class drawn differently in training has to be left out of a comparison between models. Faults on real tissue
+   can stay hidden: the test did not show that ink was taken for folds, nor that the cut-off for folds was wrong (P10).
 9. **Undrawn defects count as absent.** A real fold in a source tile that the screening missed is
    taught as "no fold". Only the ice labels, wide gaps and areas under ink are protected from this.
 10. **Pooled blood may be haemorrhage**, which is pathology and not a preparation fault. It is reported

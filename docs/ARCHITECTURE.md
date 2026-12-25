@@ -54,9 +54,10 @@ under opaque material, where the two ice rules disagree, where the source tissue
 ink-coloured, and where an earlier model believes it sees something on the untouched slide. That model can take a
 claim away and never adds one.
 
-**Measured on real tissue.** Ice at 1 um/px, and folds as long, narrow, dense strips (`frozenqc label-maps`). 30% of
-the wider canvases are placed on measured folds, and 12% where the earlier model saw a fold in tissue that is not even
-dark.
+**Measured on real tissue** (`frozenqc label-maps`). Ice at 1 um/px, folds as long, narrow, dense strips, and coloured
+marking ink by its hue, which stained tissue never has. Under real ink nothing is a fold, and everything else that
+describes the tissue is unknown. A quarter of the wider canvases are placed on ink where there is any, 30% on measured
+folds, and 12% where the earlier model saw a fold in tissue that is not even dark.
 
 **Heavily damaged slides.** 59 slides on which nothing can be drawn join with what is measured on them.
 
@@ -69,6 +70,10 @@ dark.
 * A running average of the network is kept. It is scored, saved, and gives the wide answers during training.
 * Where nothing is labelled, the network is asked for the same answer as that average when the colours are changed a
   little. This teaches steadiness, not facts.
+* Optionally a finished model takes part as a teacher (`teacher`): its answers are learned along with the labels, with
+  a weight that falls to a quarter. This gives a larger network a head start that weights of another shape cannot.
+* The cut-off for folds is set afterwards on folds measured in validation patients (`frozenqc tune-cuts`), because one
+  learned on drawn folds was wrong for real ones. All combinations of zooms are shifted by the same amount.
 
 ## Whole slides
 

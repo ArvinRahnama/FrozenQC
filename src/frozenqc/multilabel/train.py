@@ -57,7 +57,13 @@ from frozenqc.multilabel.icemaps import iceMapKey
 from frozenqc.multilabel.inkmaps import MAP_MPP as INK_MAP_MPP
 from frozenqc.multilabel.inkmaps import InkParameters, inkMapKey
 from frozenqc.multilabel.labelmaps import LabelMapStore
-from frozenqc.multilabel.losses import MultiLabelLoss, consistencyLoss, positiveWeightsFrom, unpack
+from frozenqc.multilabel.losses import (
+    MultiLabelLoss,
+    consistencyLoss,
+    positiveWeightsFrom,
+    teacherLoss,
+    unpack,
+)
 from frozenqc.multilabel.metrics import (
     ChannelMetrics,
     HistogramAccumulator,
@@ -91,6 +97,8 @@ _WARMUP_SHARE = 0.05
 # The averaged network has to become useful before others are asked to agree with it.
 _STEADY_FROM = 0.1
 _STEADY_FULL = 0.35
+# What is left of the teacher's weight at the end of training.
+_TEACHER_LEFT = 0.25
 # Raised whenever drawing or labelling changes, so that no result is compared with one
 # made from different pictures.
 _DRAWING_VERSION = 4
@@ -602,7 +610,8 @@ def _fit(
 
     Two networks take part. One is trained; the other is its running average, which is
     steadier. The average gives the wide answers and the answers to stay consistent
-    with, it is the one that is scored, and it is the one that is kept.
+    with, it is the one that is scored, and it is the one that is kept. A finished model
+    may join as a teacher; it does not change.
     """
     settings = config.multilabel
     first, best, bestEpoch = progress
@@ -643,6 +652,11 @@ def _fit(
         * (0.01 + 0.99 * 0.5 * (1 + math.cos(math.pi * min(1.0, step / steps)))),
     )
     average = copy.deepcopy(network).eval().requires_grad_(False)
+    teacher = None
+    if settings.teacher and settings.teacherWeight:
+        teacher = loadModel(Path(settings.teacher), device)[0].requires_grad_(False)
+        teacher.to(memory_format=torch.channels_last)
+        _logger.info("Learning from the answers of %s as well.", Path(settings.teacher).name)
     if state is not None:
         network.load_state_dict(state["trained"])
         average.load_state_dict(state["model"])
@@ -669,6 +683,8 @@ def _fit(
             ramp = float(np.clip((step / steps - _STEADY_FROM) / (_STEADY_FULL - _STEADY_FROM), 0.0, 1.0))
             images = standardise(views.images, device)
             seen = _otherColours(images, draw) if ramp else images
+            # Asked first, while the graphics memory is not yet taken by the training step.
+            taught = None if teacher is None else _ask(teacher, batch, views, images, side, device, amp)
             with amp.autocast():
                 logits = network(
                     seen.to(memory_format=torch.channels_last), views.zooms, views.references, context
@@ -680,6 +696,10 @@ def _fit(
                 extra = consistencyLoss(logits, calm, views.known, views.zooms)
                 steady += extra.detach()
                 value = value + settings.consistencyWeight * ramp * extra
+            if taught is not None:
+                share = 1.0 - (1.0 - _TEACHER_LEFT) * step / steps
+                extra = teacherLoss(logits, taught, views.zooms, loss.positiveWeights)
+                value = value + settings.teacherWeight * share * extra
             amp.backward(value)
             amp.optimizerStep(
                 optimizer, lambda: torch.nn.utils.clip_grad_norm_(network.parameters(), 5.0)
@@ -726,6 +746,19 @@ def _fit(
             _logger.info("No improvement for %d epochs; stopping.", settings.patience)
             break
     return best, bestEpoch
+
+
+@torch.no_grad()
+def _ask(
+    teacher: Any, batch: CanvasBatch, views: Views, images: torch.Tensor, side: int, device: str, amp: Any
+) -> torch.Tensor:
+    """Return a finished model's probabilities, given its own look from further away."""
+    context = None
+    if teacher.context is not None:
+        context = lookWider(teacher, batch, views, side, device, amp)
+    with amp.autocast():
+        answers = teacher(images.to(memory_format=torch.channels_last), views.zooms, views.references, context)
+    return torch.sigmoid(answers.float())
 
 
 @torch.no_grad()

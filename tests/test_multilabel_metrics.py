@@ -141,6 +141,21 @@ def test_consistencyConcernsOnlySureAnswersWithoutALabel() -> None:
     assert pushed[4:, 4:].all() and not pushed[:4].any() and not pushed[:, :4].any()
 
 
+def test_aTeacherIsMatchedAndNotOutdone() -> None:
+    from frozenqc.multilabel.losses import teacherLoss, visibleClasses
+
+    taught = torch.rand((2, TARGET_COUNT, 8, 8), generator=torch.Generator().manual_seed(1)).clamp(0.05, 0.95)
+    zooms, weights = torch.tensor([0.5, 8.0]), torch.linspace(1.0, 10.0, TARGET_COUNT)
+    same = torch.logit(taught).requires_grad_()
+    teacherLoss(same, taught, zooms, weights).backward()
+    assert same.grad.abs().max() < 1e-6
+    other = (torch.logit(taught) - 1.0).requires_grad_()
+    teacherLoss(other, taught, zooms, weights).backward()
+    pushed = (other.grad != 0).flatten(2).any(2)
+    # Only classes that can be seen at the zoom of a view are taught there.
+    assert torch.equal(pushed, visibleClasses(zooms).flatten(1)) and not pushed.all()
+
+
 def test_theSlidesOwnColoursRunFromPaleToDense() -> None:
     from frozenqc.multilabel.reference import DEFAULT_REFERENCE, measureReference
 

@@ -114,6 +114,26 @@ def consistencyLoss(
     return perClass.mean()
 
 
+def teacherLoss(
+    logits: torch.Tensor, taught: torch.Tensor, zooms: torch.Tensor, positiveWeights: torch.Tensor
+) -> torch.Tensor:
+    """Ask for the answers of a finished model, wherever the zoom can show the class.
+
+    Pixels the teacher marks count as much more as labelled ones do. The weight applies to
+    both sides of the entropy, so the loss is still smallest at the teacher's own answer.
+
+    Args:
+        logits: The network's answers.
+        taught: Probabilities of the teacher.
+        zooms: Microns per pixel of each view.
+        positiveWeights: Weight of present pixels, one per channel.
+    """
+    difference = functional.binary_cross_entropy_with_logits(logits.float(), taught, reduction="none")
+    weight = visibleClasses(zooms) * (1.0 + (positiveWeights.view(1, -1, 1, 1) - 1.0) * taught)
+    axes = (0, 2, 3)
+    return ((difference * weight).sum(axes) / weight.sum(axes).clamp_min(1.0)).mean()
+
+
 def positiveWeightsFrom(
     presentPixels: torch.Tensor, knownPixels: torch.Tensor, cap: float
 ) -> torch.Tensor:

@@ -412,6 +412,11 @@ class MultiLabelConfig:
         initFrom: Optional weights file of another model to continue from, with the same
             encoder and decoder. Recorded with the run: models are only comparable if
             what they started from had seen as much.
+        teacher: Optional directory of a finished model whose answers are learned along
+            with the labels. It gives a larger network the head start of a smaller one
+            with other weights. It counts as something the network has seen.
+        teacherWeight: Weight of the teacher's answers at the start. It falls to a quarter
+            of that by the end, so that the labels have the last word.
         voidHead: Also outline individual ice voids.
         zoomConditioning: Tell the network the zoom of each view.
         dropout: Channel dropout before the heads.
@@ -469,6 +474,8 @@ class MultiLabelConfig:
     decoder: str = "unet"
     pretrained: bool = True
     initFrom: str = ""
+    teacher: str = ""
+    teacherWeight: float = 1.0
     voidHead: bool = True
     zoomConditioning: bool = True
     dropout: float = 0.1
@@ -539,6 +546,8 @@ class MultiLabelConfig:
             raise ConfigurationError("multilabel.aimedViews must lie between 0 and 1.")
         if len(self.decoderWidths) != 5:
             raise ConfigurationError("multilabel.decoderWidths needs five numbers.")
+        if self.teacherWeight < 0.0:
+            raise ConfigurationError("multilabel.teacherWeight must not be negative.")
         if any(not 0.0 < weight < 1.0 for weight in self.missWeights.values()):
             raise ConfigurationError("multilabel.missWeights must lie between 0 and 1.")
         if len(self.trainZooms) != len(self.zoomShares) or min(self.zoomShares, default=0) <= 0:
